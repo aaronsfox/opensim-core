@@ -357,21 +357,9 @@ def convert_jam_model_to_smooth_moco(
     model.finalizeFromProperties()
     model.finalizeConnections()
 
-    # 0. Optional coordinate locking / upper-limb simplification (PFJ and/or arms+head)
+    # 0. Optional upper-limb simplification (weld torso_neckhead, lump arms into torso)
     if lock_upper_limb:
         simplify_upper_limb(model, lump_arms=True, weld_neckhead=True)
-
-    coord_set = model.updCoordinateSet()
-    if lock_pfj:
-        locked_pf = []
-        for i in range(coord_set.getSize()):
-            c = coord_set.get(i)
-            cname = c.getName()
-            if cname.startswith("pf_"):
-                c.setDefaultLocked(True)
-                locked_pf.append(cname)
-        if locked_pf:
-            print(f"Locked patellofemoral coordinates ({len(locked_pf)}): {', '.join(locked_pf)}")
 
     force_set = model.updForceSet()
 
@@ -501,8 +489,33 @@ def convert_jam_model_to_smooth_moco(
     model.finalizeFromProperties()
     model.finalizeConnections()
 
-    # 3. Apply actuation & external loads via ModelProcessor
+    # 3. Apply joint welds, actuation, and external loads via ModelProcessor
     processor = osim.ModelProcessor(model)
+
+    # MocoCasADiSolver does not support locked coordinates; replace joints with WeldJoints instead.
+    joints_to_weld: list[str] = []
+    joint_set = model.getJointSet()
+    if lock_pfj:
+        for pf_jname in ("pf_r", "pf_l"):
+            if joint_set.contains(pf_jname) and osim.WeldJoint.safeDownCast(joint_set.get(pf_jname)) is None:
+                joints_to_weld.append(f"/jointset/{pf_jname}")
+    # Also weld any joint whose coordinates are all marked default_locked
+    for i in range(joint_set.getSize()):
+        j = joint_set.get(i)
+        jpath = f"/jointset/{j.getName()}"
+        if jpath in joints_to_weld or osim.WeldJoint.safeDownCast(j) is not None:
+            continue
+        nc = j.numCoordinates()
+        if nc > 0 and all(j.get_coordinates(k).getDefaultLocked() for k in range(nc)):
+            joints_to_weld.append(jpath)
+
+    if joints_to_weld:
+        weld_op = osim.ModOpReplaceJointsWithWelds()
+        for jp in joints_to_weld:
+            weld_op.append_joint_paths(jp)
+        processor.append(weld_op)
+        print(f"Replacing joint(s) with WeldJoints for MocoCasADiSolver: {', '.join(joints_to_weld)}")
+
     if actuation_mode == "torque":
         processor.append(osim.ModOpRemoveMuscles())
     else:
