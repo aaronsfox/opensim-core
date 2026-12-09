@@ -221,6 +221,38 @@ def _write_trc(
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def _detect_contact_bouts(
+    times: np.ndarray,
+    active_mask: np.ndarray,
+    min_gap_s: float = 0.10,
+    min_duration_s: float = 0.05,
+) -> list[tuple[float, float]]:
+    """Split a boolean contact mask into distinct (t_start, t_end) bouts."""
+    idx = np.where(active_mask)[0]
+    if len(idx) == 0:
+        return []
+    bouts: list[tuple[float, float]] = []
+    start_i = idx[0]
+    prev_i = idx[0]
+    for cur_i in idx[1:]:
+        if (times[cur_i] - times[prev_i]) > min_gap_s:
+            if (times[prev_i] - times[start_i]) >= min_duration_s:
+                bouts.append((float(times[start_i]), float(times[prev_i])))
+            start_i = cur_i
+        prev_i = cur_i
+    if (times[prev_i] - times[start_i]) >= min_duration_s:
+        bouts.append((float(times[start_i]), float(times[prev_i])))
+    return bouts
+
+
+def _crop_markers(
+    times: np.ndarray, markers: dict[str, np.ndarray], t_start: float, t_end: float
+) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    """Return a time-cropped copy of (times, markers) on [t_start, t_end]."""
+    mask = (times >= t_start - 1e-9) & (times <= t_end + 1e-9)
+    return times[mask], {k: v[mask] for k, v in markers.items()}
+
+
 def _extract_and_write_grf(
     forces_table,
     rot: np.ndarray,
@@ -231,8 +263,13 @@ def _extract_and_write_grf(
     ext_loads_xml_path: Path,
     grf_cutoff_hz: float = 20.0,
     grf_threshold_n: float = 20.0,
-) -> tuple[float, float, dict[int, str]]:
-    """Filter force plates, assign landing plates to calcn_r/calcn_l, and write .mot + ExternalLoads XML."""
+    landing_index: int = 0,
+    pre_pad_s: float = 0.05,
+    post_duration_s: float = 0.35,
+    crop_t0: float | None = None,
+    crop_t1: float | None = None,
+) -> tuple[float, float, float, float, dict[int, str]]:
+    """Filter full force-plate trial, detect landing bouts, crop to one landing, and write .mot + ExternalLoads XML."""
     f_times, f_dict = _table_vec3_to_dict(forces_table)
     fs_grf = 1.0 / float(np.median(np.diff(f_times))) if len(f_times) > 1 else 1000.0
 
@@ -256,6 +293,7 @@ def _extract_and_write_grf(
                 p_norms.append(float(np.median(np.linalg.norm(arr[nz], axis=1))))
     pos_scale = 1e-3 if (p_norms and float(np.median(p_norms)) > 10.0) else 1.0
 
+    # Filter on the FULL trial first to avoid Butterworth edge artifacts at the crop boundary
     processed_plates: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
     for pid in plate_ids:
         f_raw = f_dict[f"f{pid}"] @ rot.T
@@ -274,7 +312,7 @@ def _extract_and_write_grf(
 
         processed_plates[pid] = (f_filt, p_filt, m_filt)
 
-    # Detect landing window from requested landing_plates
+    # Detect distinct contact bouts on requested landing_plates
     active_mask = np.zeros(len(f_times), dtype=bool)
     for pid in landing_plates:
         if pid not in processed_plates:
@@ -283,42 +321,75 @@ def _extract_and_write_grf(
             )
         active_mask |= processed_plates[pid][0][:, 1] >= grf_threshold_n
 
-    if np.any(active_mask):
-        idx_active = np.where(active_mask)[0]
-        t0 = float(f_times[idx_active[0]])
-        t1 = float(f_times[idx_active[-1]])
+    bouts = _detect_contact_bouts(f_times, active_mask)
+    if bouts:
+        print(f"Detected {len(bouts)} contact bout(s) on plates {landing_plates}:")
+        for bi, (bt0, bt1) in enumerate(bouts):
+            bmask = (f_times >= bt0) & (f_times <= bt1)
+            peaks = ", ".join(
+                f"p{pid}={np.max(processed_plates[pid][0][bmask, 1]):.0f}N"
+                for pid in landing_plates
+            )
+            print(f"  [{bi}] {bt0:.4f} s -> {bt1:.4f} s (dur={bt1 - bt0:.3f} s; peak Fy: {peaks})")
+        if landing_index < 0 or landing_index >= len(bouts):
+            raise ValueError(
+                f"--landing-index {landing_index} out of range (found {len(bouts)} bout(s))."
+            )
+        t_touchdown, t_bout_end = bouts[landing_index]
     else:
-        t0, t1 = float(f_times[0]), float(f_times[-1])
+        t_touchdown, t_bout_end = float(f_times[0]), float(f_times[-1])
         print("WARNING: No frames exceeded GRF threshold on landing plates; using full trial range.")
 
-    # Auto-assign each landing plate to calcn_r or calcn_l by COP proximity to RCAL/LCAL
+    # Compute cropped window: just before touchdown through load acceptance
+    win_start = (
+        crop_t0
+        if crop_t0 is not None
+        else max(float(f_times[0]), t_touchdown - pre_pad_s)
+    )
+    win_end = (
+        crop_t1
+        if crop_t1 is not None
+        else min(float(f_times[-1]), t_bout_end, t_touchdown + post_duration_s)
+    )
+    print(
+        f"Cropping jump trial to landing bout #{landing_index}: "
+        f"[{win_start:.4f}, {win_end:.4f}] s (touchdown={t_touchdown:.4f} s)"
+    )
+
+    f_crop_mask = (f_times >= win_start - 1e-9) & (f_times <= win_end + 1e-9)
+    f_times_crop = f_times[f_crop_mask]
+
+    # Auto-assign each landing plate to calcn_r or calcn_l by COP proximity to RCAL/LCAL within cropped landing
     plate_to_body: dict[int, str] = {}
     rcal = markers.get("RCAL")
     lcal = markers.get("LCAL")
     for pid in landing_plates:
-        f_arr, p_arr, _ = processed_plates[pid]
+        f_arr = processed_plates[pid][0][f_crop_mask]
+        p_arr = processed_plates[pid][1][f_crop_mask]
         contact = f_arr[:, 1] >= grf_threshold_n
         if not np.any(contact) or rcal is None or lcal is None:
             plate_to_body[pid] = "calcn_r" if pid == landing_plates[0] else "calcn_l"
             continue
         cop_med = np.nanmedian(p_arr[contact], axis=0)
-        t_mid = float(np.median(f_times[contact]))
+        t_mid = float(np.median(f_times_crop[contact]))
         m_idx = int(np.argmin(np.abs(marker_times - t_mid)))
         d_r = float(np.linalg.norm(cop_med[[0, 2]] - rcal[m_idx, [0, 2]]))
         d_l = float(np.linalg.norm(cop_med[[0, 2]] - lcal[m_idx, [0, 2]]))
         body = "calcn_r" if d_r <= d_l else "calcn_l"
         plate_to_body[pid] = body
         print(
-            f"Plate {pid}: peak Fy={np.max(f_arr[:, 1]):.1f} N, "
+            f"Plate {pid} (cropped): peak Fy={np.max(f_arr[:, 1]):.1f} N, "
             f"dist(COP, RCAL)={d_r:.3f} m, dist(COP, LCAL)={d_l:.3f} m -> {body}"
         )
 
-    # Write OpenSim .mot file
+    # Write cropped OpenSim .mot file (only landing_plates columns to keep file compact)
     mot_path.parent.mkdir(parents=True, exist_ok=True)
     col_names = ["time"]
-    col_arrays = [f_times[:, None]]
-    for pid in plate_ids:
-        f_arr, p_arr, m_arr = processed_plates[pid]
+    col_arrays = [f_times_crop[:, None]]
+    for pid in landing_plates:
+        f_arr = processed_plates[pid][0][f_crop_mask]
+        p_arr = processed_plates[pid][1][f_crop_mask]
+        m_arr = processed_plates[pid][2][f_crop_mask]
         col_names.extend(
             [
                 f"ground_force_{pid}_vx",
@@ -347,7 +418,7 @@ def _extract_and_write_grf(
     with mot_path.open("w", encoding="utf-8") as fh:
         fh.write("\n".join(header) + "\n")
         np.savetxt(fh, mat, delimiter="\t", fmt="%.6f")
-    print(f"Wrote filtered GRF table to {mot_path}")
+    print(f"Wrote cropped filtered GRF table ({mat.shape[0]} rows) to {mot_path}")
 
     # Write OpenSim ExternalLoads XML
     force_blocks = []
@@ -377,7 +448,7 @@ def _extract_and_write_grf(
     ext_loads_xml_path.write_text(xml_text, encoding="utf-8")
     print(f"Wrote ExternalLoads XML to {ext_loads_xml_path}")
 
-    return t0, t1, plate_to_body
+    return t_touchdown, t_bout_end, win_start, win_end, plate_to_body
 
 
 def _add_scherpereel_markers_to_lenhart(base_model_path: Path, out_model_path: Path) -> None:
@@ -779,6 +850,26 @@ def parse_args() -> argparse.Namespace:
         help="Force plate numbers contacted during the forward jump landing (default: 4 3).",
     )
     parser.add_argument(
+        "--landing-index",
+        type=int,
+        default=0,
+        help="0-based index of the contact bout on --landing-plates to crop and export (default: 0).",
+    )
+    parser.add_argument(
+        "--pre-pad",
+        type=float,
+        default=0.05,
+        help="Seconds before initial contact to include in the cropped landing window (default: 0.05 s).",
+    )
+    parser.add_argument(
+        "--post-duration",
+        type=float,
+        default=0.35,
+        help="Seconds after initial contact (load acceptance) to include in the cropped window (default: 0.35 s).",
+    )
+    parser.add_argument("--crop-t0", type=float, default=None, help="Optional manual crop start time (s).")
+    parser.add_argument("--crop-t1", type=float, default=None, help="Optional manual crop end time (s).")
+    parser.add_argument(
         "--rot-x",
         type=float,
         default=-90.0,
@@ -836,14 +927,10 @@ def main() -> None:
     for k in j_markers:
         j_markers[k] = _butter_lowpass_zero_lag(j_markers[k], args.marker_cutoff, j_fs, order=5)
 
-    jump_trc = args.output_dir / "jump_1.trc"
-    _write_trc(jump_trc, j_times, j_markers, j_fs)
-    print(f"Wrote jump TRC to {jump_trc}")
-
     forces_table = c3d.getForcesTable(jump_tables)
     mot_path = args.output_dir / "jump_1_grf.mot"
     ext_loads_xml = args.output_dir / "jump_1_external_loads.xml"
-    t0_land, t1_land, plate_map = _extract_and_write_grf(
+    t_touchdown, t_bout_end, win_start, win_end, plate_map = _extract_and_write_grf(
         forces_table=forces_table,
         rot=rot,
         landing_plates=args.landing_plates,
@@ -853,11 +940,18 @@ def main() -> None:
         ext_loads_xml_path=ext_loads_xml,
         grf_cutoff_hz=args.grf_cutoff,
         grf_threshold_n=args.grf_threshold,
+        landing_index=args.landing_index,
+        pre_pad_s=args.pre_pad,
+        post_duration_s=args.post_duration,
+        crop_t0=args.crop_t0,
+        crop_t1=args.crop_t1,
     )
 
-    # Add a small 0.05 s pre-contact pad for IK, and record landing window
-    t0_ik = max(float(j_times[0]), t0_land - 0.05)
-    t1_ik = min(float(j_times[-1]), t1_land + 0.05)
+    # Crop markers to the exact same landing window [win_start, win_end] (after full-trial filtering)
+    j_times_crop, j_markers_crop = _crop_markers(j_times, j_markers, win_start, win_end)
+    jump_trc = args.output_dir / "jump_1.trc"
+    _write_trc(jump_trc, j_times_crop, j_markers_crop, j_fs)
+    print(f"Wrote cropped jump TRC ({len(j_times_crop)} frames) to {jump_trc}")
 
     summary: dict[str, Any] = {
         "static_trc": str(static_trc),
@@ -865,10 +959,12 @@ def main() -> None:
         "grf_mot": str(mot_path),
         "external_loads_xml": str(ext_loads_xml),
         "landing_plate_assignment": {str(k): v for k, v in plate_map.items()},
-        "landing_t0": t0_land,
-        "landing_t1": t1_land,
-        "recommended_moco_t0": t0_land,
-        "recommended_moco_t1": min(t1_land, t0_land + 0.35),
+        "landing_bout_index": args.landing_index,
+        "landing_touchdown_t": t_touchdown,
+        "landing_bout_end_t": t_bout_end,
+        "cropped_window": [win_start, win_end],
+        "recommended_moco_t0": win_start,
+        "recommended_moco_t1": win_end,
     }
 
     if not args.skip_scale_ik:
@@ -896,8 +992,8 @@ def main() -> None:
         _run_ik_tool(
             scaled_model_path=scaled_model,
             jump_trc_path=jump_trc,
-            t0=t0_ik,
-            t1=t1_ik,
+            t0=float(j_times_crop[0]),
+            t1=float(j_times_crop[-1]),
             ik_output_sto=ik_sto,
             ik_setup_xml=args.output_dir / "setup_ik_jump_1.xml",
         )
@@ -907,10 +1003,9 @@ def main() -> None:
     summary_path = args.output_dir / "prep_summary.json"
     summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(f"\n=== Preprocessing Complete ({summary_path}) ===")
-    print(f"Detected landing contact window: [{t0_land:.4f}, {t1_land:.4f}] s")
+    print(f"Selected landing bout #{args.landing_index}: touchdown={t_touchdown:.4f} s, end={t_bout_end:.4f} s")
     print(
-        f"Recommended Moco landing window: --t0 {summary['recommended_moco_t0']:.4f} "
-        f"--t1 {summary['recommended_moco_t1']:.4f}"
+        f"Cropped landing window (TRC/GRF/IK/Moco): --t0 {win_start:.4f} --t1 {win_end:.4f}"
     )
 
 
