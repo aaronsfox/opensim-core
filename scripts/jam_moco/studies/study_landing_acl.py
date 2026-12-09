@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""
+Whole-Body Moco Pilot Study 1: Minimizing ACL Ligament Force During Single-Leg Landing.
+
+Runs a paired A/B comparison (and optional weight sweep) on a scaled Lenhart/Smith
+6-DOF knee model with `SmoothBlankevoort1991Ligament` and
+`SmoothSurrogateArticularContactForce`:
+
+  1. Baseline (`w_acl = 0.0`):
+       Tracks the experimental single-leg landing kinematics (+ muscle effort)
+       to establish natural landing mechanics and baseline ACL force/strain.
+  2. Minimized (`w_acl > 0.0`, warm-started from Baseline):
+       Relaxes kinematics tracking so the body is free to adapt its landing
+       strategy (e.g., deeper knee/hip flexion, trunk lean, hamstring
+       co-activation) while penalizing ACL ligament tension via
+       `MocoOutputGoal` (exponent = 2) on `/forceset/<acl>|total_force`.
+
+Example (inside opensim_jam_moco.sif on HPC):
+  python3 scripts/jam_moco/studies/study_landing_acl.py \\
+      --model models/lenhart_landing_scaled.osim \\
+      --surrogate tf_contact=surrogates/tfj_surrogate.json \\
+      --surrogate pf_contact=surrogates/pfj_surrogate.json \\
+      --states-ref data/landing_ik.sto \\
+      --acl-forces /forceset/ACLpl /forceset/ACLa \\
+      --acl-weight 1.0 \\
+      --t0 0.0 --t1 0.35 \\
+      --threads 16 \\
+      --output-dir results/landing_acl
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import numpy as np
+
+from moco_jam_utils import (
+    configure_moco_casadi_solver,
+    convert_jam_model_to_smooth_moco,
+    extract_scalar_outputs,
+    summarize_ab_comparison,
+)
+
+
+def _parse_surrogates(items: list[str] | None) -> dict[str, Path]:
+    mapping: dict[str, Path] = {}
+    for item in items or []:
+        if "=" not in item:
+            raise ValueError(f"--surrogate must be 'force_name=path.json', got: {item}")
+        k, v = item.split("=", 1)
+        mapping[k.strip()] = Path(v.strip())
+    return mapping
+
+
+def _build_landing_study(
+    model,
+    states_ref_path: Path,
+    t0: float,
+    t1: float,
+    tracking_weight: float,
+    effort_weight: float,
+    acl_force_paths: list[str],
+    acl_weight: float,
+    acl_metric: str,
+    acl_scale: float,
+    study_name: str,
+    num_mesh_intervals: int,
+    threads: int,
+    max_iterations: int,
+    warm_start_guess_path: Path | None = None,
+):
+    import opensim as osim
+
+    study = osim.MocoStudy()
+    study.setName(study_name)
+
+    problem = study.updProblem()
+    problem.setModel(model)
+    problem.setTimeBounds(t0, t1)
+
+    # 1. Kinematics tracking goal (tight for baseline, relaxed for minimized)
+    if tracking_weight > 0.0:
+        tracking = osim.MocoStateTrackingGoal("kinematics_tracking", tracking_weight)
+        ref_proc = osim.TableProcessor(str(states_ref_path))
+        ref_proc.append(osim.TabOpUseAbsoluteStateNames())
+        tracking.setReference(ref_proc)
+        tracking.setAllowUnusedReferences(True)
+        problem.addGoal(tracking)
+
+    # 2. Muscle effort goal (sum of squared controls)
+    effort = osim.MocoControlGoal("muscle_effort", effort_weight)
+    effort.setExponent(2)
+    effort.setDivideByDisplacement(False)
+    problem.addGoal(effort)
+
+    # 3. ACL ligament force / strain minimization goal (MocoOutputGoal)
+    if acl_weight > 0.0:
+        per_bundle_weight = acl_weight / max(1, len(acl_force_paths))
+        for idx, force_path in enumerate(acl_force_paths):
+            goal = osim.MocoOutputGoal(f"acl_{idx}_{acl_metric}", per_bundle_weight)
+            goal.setOutputPath(f"{force_path}|{acl_metric}")
+            goal.setExponent(2)
+            goal.setDivideByDuration(True)
+            # Normalize output scale so weight is O(1) (e.g., 1000 N for force)
+            if acl_scale > 0.0 and hasattr(goal, "setScaleFactor"):
+                goal.setScaleFactor(1.0 / acl_scale)
+            problem.addGoal(goal)
+
+    solver = configure_moco_casadi_solver(
+        study,
+        num_mesh_intervals=num_mesh_intervals,
+        threads=threads,
+        max_iterations=max_iterations,
+    )
+
+    if warm_start_guess_path is not None and warm_start_guess_path.exists():
+        print(f"Warm-starting '{study_name}' from {warm_start_guess_path}")
+        solver.setGuessFile(str(warm_start_guess_path))
+
+    return study
+
+
+def _collect_acl_metrics(
+    model, solution, acl_force_paths: list[str], knee_flex_coord: str
+) -> dict[str, float]:
+    outputs: list[str] = []
+    for p in acl_force_paths:
+        outputs.append(f"{p}|total_force")
+        outputs.append(f"{p}|strain")
+
+    _, data = extract_scalar_outputs(model, solution, outputs)
+
+    metrics: dict[str, float] = {}
+    total_acl_force = None
+    for p in acl_force_paths:
+        bname = p.split("/")[-1]
+        f_key = f"{p}|total_force"
+        e_key = f"{p}|strain"
+        if f_key in data:
+            arr = data[f_key]
+            metrics[f"{bname} peak force (N)"] = float(np.max(arr))
+            total_acl_force = arr.copy() if total_acl_force is None else total_acl_force + arr
+        if e_key in data:
+            metrics[f"{bname} peak strain (-)"] = float(np.max(data[e_key]))
+
+    if total_acl_force is not None:
+        metrics["Combined ACL peak force (N)"] = float(np.max(total_acl_force))
+        metrics["Combined ACL mean force (N)"] = float(np.mean(total_acl_force))
+
+    # Peak knee flexion from solution states if present
+    state_names = list(solution.getStateNames())
+    for sname in state_names:
+        if sname.endswith(f"/{knee_flex_coord}/value"):
+            vals = solution.getState(sname).to_numpy()
+            metrics[f"Peak {knee_flex_coord} (deg)"] = float(np.rad2deg(np.max(np.abs(vals))))
+            break
+
+    metrics["Objective value"] = float(solution.getObjective())
+    return metrics
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Single-leg landing Moco study: Baseline vs. ACL force minimization."
+    )
+    parser.add_argument("--model", required=True, type=Path, help="Reference JAM .osim model.")
+    parser.add_argument(
+        "--surrogate",
+        action="append",
+        default=[],
+        help="Contact force surrogate mapping 'force_name=path/to/surrogate.json' (repeatable).",
+    )
+    parser.add_argument("--states-ref", required=True, type=Path, help="Experimental landing kinematics .sto/.mot.")
+    parser.add_argument("--t0", type=float, required=True, help="Landing start time (s).")
+    parser.add_argument("--t1", type=float, required=True, help="Landing end time (s).")
+    parser.add_argument(
+        "--acl-forces",
+        nargs="+",
+        default=["/forceset/ACLpl", "/forceset/ACLa"],
+        help="Component paths of ACL SmoothBlankevoort1991Ligament bundles.",
+    )
+    parser.add_argument(
+        "--acl-metric",
+        choices=["total_force", "strain"],
+        default="total_force",
+        help="Ligament Output to minimize in MocoOutputGoal.",
+    )
+    parser.add_argument(
+        "--acl-scale",
+        type=float,
+        default=1000.0,
+        help="Characteristic scale for ACL metric (e.g., 1000 N for total_force, 0.05 for strain).",
+    )
+    parser.add_argument(
+        "--acl-weight",
+        type=float,
+        default=1.0,
+        help="Weight on the ACL minimization goal for the Minimized condition (if 0, runs baseline only).",
+    )
+    parser.add_argument("--tracking-weight", type=float, default=1.0, help="Baseline kinematics tracking weight.")
+    parser.add_argument(
+        "--minimized-tracking-scale",
+        type=float,
+        default=0.15,
+        help="Multiplier on tracking-weight during the ACL-minimized solve so landing kinematics can adapt.",
+    )
+    parser.add_argument("--effort-weight", type=float, default=0.1, help="Muscle effort goal weight.")
+    parser.add_argument("--knee-flex-coord", default="knee_flex_r", help="Knee flexion coordinate name for reporting.")
+    parser.add_argument("--mesh-intervals", type=int, default=50, help="Number of collocation mesh intervals.")
+    parser.add_argument("--threads", type=int, default=8, help="Parallel threads for MocoCasADiSolver.")
+    parser.add_argument("--max-iterations", type=int, default=2000, help="IPOPT max iterations.")
+    parser.add_argument(
+        "--baseline-guess",
+        type=Path,
+        default=None,
+        help="Optional pre-solved baseline .sto to skip Stage 1 during Slurm Pareto sweeps.",
+    )
+    parser.add_argument("--output-dir", required=True, type=Path, help="Output directory for solutions & reports.")
+    return parser.parse_args()
+
+
+def main() -> None:
+    import opensim as osim
+
+    args = parse_args()
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    surrogate_map = _parse_surrogates(args.surrogate)
+
+    smooth_model_path = args.output_dir / "landing_smooth_moco.osim"
+    model = convert_jam_model_to_smooth_moco(
+        base_model_path=args.model,
+        surrogate_map=surrogate_map,
+        output_model_path=smooth_model_path,
+    )
+
+    # --- Stage 1: Baseline (w_acl = 0.0) ---
+    baseline_sto = args.output_dir / "landing_baseline_solution.sto"
+    if args.baseline_guess is not None and args.baseline_guess.exists():
+        print(f"Using existing baseline trajectory: {args.baseline_guess}")
+        baseline_sol = osim.MocoTrajectory(str(args.baseline_guess))
+        baseline_sto = args.baseline_guess
+    else:
+        print("\n=== Stage 1: Solving Baseline Single-Leg Landing (w_acl = 0.0) ===")
+        base_study = _build_landing_study(
+            model=model,
+            states_ref_path=args.states_ref,
+            t0=args.t0,
+            t1=args.t1,
+            tracking_weight=args.tracking_weight,
+            effort_weight=args.effort_weight,
+            acl_force_paths=args.acl_forces,
+            acl_weight=0.0,
+            acl_metric=args.acl_metric,
+            acl_scale=args.acl_scale,
+            study_name="landing_acl_baseline",
+            num_mesh_intervals=args.mesh_intervals,
+            threads=args.threads,
+            max_iterations=args.max_iterations,
+        )
+        baseline_sol = base_study.solve()
+        baseline_sol.write(str(baseline_sto))
+        print(f"Saved baseline solution to {baseline_sto}")
+
+    if args.acl_weight <= 0.0:
+        print("acl_weight <= 0: finished baseline-only run.")
+        return
+
+    # --- Stage 2: ACL-Minimized (warm-started from Baseline) ---
+    print(f"\n=== Stage 2: Solving ACL-Minimized Landing (w_acl = {args.acl_weight}) ===")
+    min_study = _build_landing_study(
+        model=model,
+        states_ref_path=args.states_ref,
+        t0=args.t0,
+        t1=args.t1,
+        tracking_weight=args.tracking_weight * args.minimized_tracking_scale,
+        effort_weight=args.effort_weight,
+        acl_force_paths=args.acl_forces,
+        acl_weight=args.acl_weight,
+        acl_metric=args.acl_metric,
+        acl_scale=args.acl_scale,
+        study_name=f"landing_acl_min_w{args.acl_weight:g}",
+        num_mesh_intervals=args.mesh_intervals,
+        threads=args.threads,
+        max_iterations=args.max_iterations,
+        warm_start_guess_path=baseline_sto,
+    )
+    min_sol = min_study.solve()
+    min_sto = args.output_dir / f"landing_acl_min_w{args.acl_weight:g}_solution.sto"
+    min_sol.write(str(min_sto))
+    print(f"Saved ACL-minimized solution to {min_sto}")
+
+    # --- A/B Comparison Summary ---
+    base_metrics = _collect_acl_metrics(model, baseline_sol, args.acl_forces, args.knee_flex_coord)
+    min_metrics = _collect_acl_metrics(model, min_sol, args.acl_forces, args.knee_flex_coord)
+    summarize_ab_comparison(
+        base_metrics,
+        min_metrics,
+        title=f"Single-Leg Landing A/B Comparison (w_acl = {args.acl_weight:g})",
+        save_json=args.output_dir / f"ab_comparison_w{args.acl_weight:g}.json",
+    )
+
+
+if __name__ == "__main__":
+    main()
