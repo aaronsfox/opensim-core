@@ -121,6 +121,8 @@ def simplify_upper_limb(
     """
     import opensim as osim
 
+    # Rebuild Component subcomponent hierarchy from mutated Sets before reconnecting sockets
+    model.finalizeFromProperties()
     model.finalizeConnections()
     body_set = model.updBodySet()
     joint_set = model.updJointSet()
@@ -190,6 +192,20 @@ def simplify_upper_limb(
                 )
             )
 
+            # Remove any markers attached to arm bodies before removing the arm bodies
+            marker_set = model.updMarkerSet()
+            arm_set = set(present_arms)
+            markers_to_remove: list[str] = []
+            for i in range(marker_set.getSize()):
+                m_obj = marker_set.get(i)
+                pframe = m_obj.getParentFrameName()
+                if any(f"/{ab}" in pframe or pframe == ab for ab in arm_set):
+                    markers_to_remove.append(m_obj.getName())
+            for mname in markers_to_remove:
+                midx = marker_set.getIndex(mname)
+                if midx >= 0:
+                    marker_set.remove(midx)
+
             # Remove arm joints first, then arm bodies
             removed_joints = []
             for jname in ARM_JOINTS:
@@ -203,8 +219,9 @@ def simplify_upper_limb(
                     body_set.remove(idx)
 
             print(
-                f"Removed {len(present_arms)} arm bodies & {len(removed_joints)} arm joints; "
-                f"added {arm_mass_added:.3f} kg into 'torso' (new torso mass={M_new:.3f} kg).",
+                f"Removed {len(present_arms)} arm bodies, {len(removed_joints)} arm joints"
+                + (f", {len(markers_to_remove)} arm markers" if markers_to_remove else "")
+                + f"; added {arm_mass_added:.3f} kg into 'torso' (new torso mass={M_new:.3f} kg).",
                 flush=True,
             )
 
@@ -238,6 +255,8 @@ def simplify_upper_limb(
             model.addJoint(weld)
             print("Welded 'torso_neckhead' (replaced 3-DOF CustomJoint with WeldJoint).", flush=True)
 
+    # Rebuild Component subcomponent hierarchy from mutated Sets before reconnecting sockets
+    model.finalizeFromProperties()
     model.finalizeConnections()
 
 
@@ -334,6 +353,8 @@ def convert_jam_model_to_smooth_moco(
         lock_pfj = actuation_mode == "torque"
 
     model = osim.Model(str(base_model_path))
+    # Rebuild Component subcomponent hierarchy from mutated Sets before reconnecting sockets
+    model.finalizeFromProperties()
     model.finalizeConnections()
 
     # 0. Optional coordinate locking / upper-limb simplification (PFJ and/or arms+head)
@@ -476,6 +497,8 @@ def convert_jam_model_to_smooth_moco(
             "SmoothSurrogateArticularContactForce."
         )
 
+    # Rebuild Component subcomponent hierarchy from mutated Sets before reconnecting sockets
+    model.finalizeFromProperties()
     model.finalizeConnections()
 
     # 3. Apply actuation & external loads via ModelProcessor
