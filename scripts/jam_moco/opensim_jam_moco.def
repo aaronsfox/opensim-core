@@ -15,8 +15,9 @@ From: ubuntu:22.04
     export OMP_NUM_THREADS=1
 
 %post
-    set -euo pipefail
+    set -eu
     export DEBIAN_FRONTEND=noninteractive
+    BUILD_JOBS="${SLURM_CPUS_PER_TASK:-$(nproc)}"
 
     apt-get update && apt-get install -y --no-install-recommends \
         build-essential cmake ninja-build git wget curl unzip patch file ca-certificates \
@@ -44,7 +45,7 @@ From: ubuntu:22.04
         -DSUPERBUILD_catch2=ON \
         -DSUPERBUILD_ezc3d=ON \
         -DOPENSIM_WITH_CASADI=ON
-    make -j"$(nproc)"
+    make -j"${BUILD_JOBS}"
 
     # 3. Build headless opensim-core 4.6 + OpenSim/Jam + Python SWIG bindings
     mkdir -p /opt/build/opensim-build && cd /opt/build/opensim-build
@@ -59,7 +60,7 @@ From: ubuntu:22.04
         -DBUILD_JAVA_WRAPPING=OFF \
         -DBUILD_TESTING=ON \
         -DOPENSIM_PYTHON_STANDALONE=OFF
-    ninja -j"$(nproc)" install
+    ninja -j"${BUILD_JOBS}" install
 
     # Run the OpenSim/Jam C++ unit tests during container build
     ctest -R testSmoothJamForces --output-on-failure
