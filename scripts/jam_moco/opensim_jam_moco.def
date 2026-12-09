@@ -9,8 +9,8 @@ From: ubuntu:22.04
 %environment
     export OPENSIM_HOME=/opt/opensim-core
     export PATH="${OPENSIM_HOME}/bin:${PATH}"
-    export LD_LIBRARY_PATH="${OPENSIM_HOME}/lib:${OPENSIM_HOME}/sdk/Simbody/lib:${LD_LIBRARY_PATH}"
-    export PYTHONPATH="${OPENSIM_HOME}/sdk/Python:${PYTHONPATH}"
+    export LD_LIBRARY_PATH="${OPENSIM_HOME}/lib:${OPENSIM_HOME}/lib/x86_64-linux-gnu:${OPENSIM_HOME}/sdk/Simbody/lib:/opt/opensim-deps/simbody/lib:/opt/opensim-deps/ipopt/lib:/opt/opensim-deps/casadi/lib:/opt/opensim-deps/spdlog/lib:${LD_LIBRARY_PATH:-}"
+    export PYTHONPATH="${OPENSIM_HOME}/lib/python3.10/site-packages:${OPENSIM_HOME}/sdk/Python:${PYTHONPATH:-}"
     export OPENBLAS_NUM_THREADS=1
     export OMP_NUM_THREADS=1
 
