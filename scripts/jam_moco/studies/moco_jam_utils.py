@@ -104,6 +104,48 @@ def _body_inertia_tensor_about_com(body) -> np.ndarray:
     )
 
 
+def _weld_joint_in_place(model, joint_name: str) -> bool:
+    """Replace a Joint with a 0-DOF WeldJoint preserving parent/child transforms.
+
+    Unlike OpenSim's `ModelFactory::replaceJointWithWeldJoint` (which segfaults when
+    a joint's parent or child frame is a Body rather than a PhysicalOffsetFrame),
+    this safely resolves both `PhysicalOffsetFrame` and direct `Body` frames.
+    """
+    import opensim as osim
+
+    joint_set = model.updJointSet()
+    if not joint_set.contains(joint_name):
+        return False
+    old_joint = joint_set.get(joint_name)
+    if osim.WeldJoint.safeDownCast(old_joint) is not None:
+        return False
+
+    p_frame = old_joint.getParentFrame()
+    c_frame = old_joint.getChildFrame()
+    p_base_path = p_frame.findBaseFrame().getAbsolutePathString()
+    c_base_path = c_frame.findBaseFrame().getAbsolutePathString()
+    X_TP = p_frame.findTransformInBaseFrame()
+    X_CN = c_frame.findTransformInBaseFrame()
+
+    loc_p = osim.Vec3(float(X_TP.p().get(0)), float(X_TP.p().get(1)), float(X_TP.p().get(2)))
+    rp = X_TP.R().convertRotationToBodyFixedXYZ()
+    ori_p = osim.Vec3(float(rp.get(0)), float(rp.get(1)), float(rp.get(2)))
+    loc_c = osim.Vec3(float(X_CN.p().get(0)), float(X_CN.p().get(1)), float(X_CN.p().get(2)))
+    rc = X_CN.R().convertRotationToBodyFixedXYZ()
+    ori_c = osim.Vec3(float(rc.get(0)), float(rc.get(1)), float(rc.get(2)))
+
+    p_base = osim.PhysicalFrame.safeDownCast(model.getComponent(p_base_path))
+    c_base = osim.PhysicalFrame.safeDownCast(model.getComponent(c_base_path))
+    j_idx = joint_set.getIndex(joint_name)
+    joint_set.remove(j_idx)
+
+    weld = osim.WeldJoint(joint_name, p_base, loc_p, ori_p, c_base, loc_c, ori_c)
+    model.addJoint(weld)
+    model.finalizeFromProperties()
+    model.finalizeConnections()
+    return True
+
+
 def simplify_upper_limb(
     model,
     lump_arms: bool = True,
@@ -503,11 +545,8 @@ def convert_jam_model_to_smooth_moco(
     model.finalizeFromProperties()
     model.finalizeConnections()
 
-    # 3. Apply joint welds, actuation, and external loads via ModelProcessor
-    processor = osim.ModelProcessor(model)
-
-    # MocoCasADiSolver does not support locked coordinates; replace joints with WeldJoints instead.
-    # Note: ModelFactory::replaceJointWithWeldJoint expects bare joint names (e.g. "pf_r"), not "/jointset/pf_r".
+    # 3. Replace locked/PFJ joints with WeldJoints directly (avoids upstream OpenSim
+    # ModelFactory::replaceJointWithWeldJoint nullptr segfault on Body child frames).
     joints_to_weld: list[str] = []
     joint_set = model.getJointSet()
     if lock_pfj:
@@ -524,12 +563,15 @@ def convert_jam_model_to_smooth_moco(
         if nc > 0 and all(j.get_coordinates(k).getDefaultLocked() for k in range(nc)):
             joints_to_weld.append(jname)
 
-    if joints_to_weld:
-        weld_vec = osim.StdVectorString()
-        for jp in joints_to_weld:
-            weld_vec.append(jp)
-        processor.append(osim.ModOpReplaceJointsWithWelds(weld_vec))
-        print(f"Replacing joint(s) with WeldJoints for MocoCasADiSolver: {', '.join(joints_to_weld)}")
+    welded_names: list[str] = []
+    for jname in joints_to_weld:
+        if _weld_joint_in_place(model, jname):
+            welded_names.append(jname)
+    if welded_names:
+        print(f"Replaced joint(s) with WeldJoints for MocoCasADiSolver: {', '.join(welded_names)}", flush=True)
+
+    # 4. Apply actuation and external loads via ModelProcessor
+    processor = osim.ModelProcessor(model)
 
     if actuation_mode == "torque":
         processor.append(osim.ModOpRemoveMuscles())

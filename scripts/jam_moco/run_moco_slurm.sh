@@ -53,7 +53,7 @@ if [[ "${STUDY}" == "landing_acl" ]]; then
         LANDING_ARGS+=(--external-loads "${EXTERNAL_LOADS}")
     fi
     apptainer exec "${APPTAINER_ARGS[@]}" "${SIF_IMAGE}" \
-        python3 /work/scripts/jam_moco/studies/study_landing_acl.py "${LANDING_ARGS[@]}"
+        python3 -u /work/scripts/jam_moco/studies/study_landing_acl.py "${LANDING_ARGS[@]}"
 elif [[ "${STUDY}" == "running_pfj" ]]; then
     apptainer exec "${APPTAINER_ARGS[@]}" "${SIF_IMAGE}" \
         python3 /work/scripts/jam_moco/studies/study_running_pfj.py \
