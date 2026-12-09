@@ -1118,7 +1118,10 @@ def _run_ik_tool(
 """
     ik_setup_xml.write_text(xml_text, encoding="utf-8")
     ik = osim.InverseKinematicsTool(str(ik_setup_xml.resolve()))
-    ik.setModel(osim.Model(scaled_abs))
+    # Keep ik_model alive in a local variable; setModel() stores a non-owning C++ reference.
+    ik_model = osim.Model(scaled_abs)
+    ik_model.finalizeConnections()
+    ik.setModel(ik_model)
     ok = ik.run()
     if not ok:
         raise RuntimeError(f"OpenSim InverseKinematicsTool failed for {ik_setup_xml}")
