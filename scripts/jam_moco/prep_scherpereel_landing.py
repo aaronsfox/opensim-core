@@ -730,20 +730,6 @@ def _extract_and_write_grf(
       </ExternalForce>"""
         )
 
-    torso_scale_bodies = [
-        "torso",
-        "neckhead",
-    ]
-    if not simplify_upper:
-        torso_scale_bodies.extend([
-            "humerus_r", "ulna_r", "radius_r", "hand_r",
-            "humerus_l", "ulna_l", "radius_l", "hand_l",
-        ])
-    torso_body_scales = "\n".join(
-        f'                <BodyScale name="{b}"><axes>X Y Z</axes></BodyScale>'
-        for b in torso_scale_bodies
-    )
-
     xml_text = f"""<?xml version="1.0" encoding="UTF-8" ?>
 <OpenSimDocument Version="40000">
   <ExternalLoads name="jump_1_external_loads">
@@ -1135,20 +1121,6 @@ def _run_ik_tool(
     scaled_abs = str(scaled_model_path.resolve())
     trc_abs = str(jump_trc_path.resolve())
     ik_abs = str(ik_output_sto.resolve())
-
-    torso_scale_bodies = [
-        "torso",
-        "neckhead",
-    ]
-    if not simplify_upper:
-        torso_scale_bodies.extend([
-            "humerus_r", "ulna_r", "radius_r", "hand_r",
-            "humerus_l", "ulna_l", "radius_l", "hand_l",
-        ])
-    torso_body_scales = "\n".join(
-        f'                <BodyScale name="{b}"><axes>X Y Z</axes></BodyScale>'
-        for b in torso_scale_bodies
-    )
 
     xml_text = f"""<?xml version="1.0" encoding="UTF-8" ?>
 <OpenSimDocument Version="40000">
