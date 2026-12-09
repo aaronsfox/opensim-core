@@ -125,58 +125,32 @@ def simplify_upper_limb(
     body_set = model.updBodySet()
     joint_set = model.updJointSet()
 
-    # 1. Replace torso_neckhead CustomJoint -> WeldJoint
-    if weld_neckhead and joint_set.contains("torso_neckhead"):
-        old_joint = joint_set.get("torso_neckhead")
-        if osim.WeldJoint.safeDownCast(old_joint) is None and body_set.contains("torso") and body_set.contains("neckhead"):
-            X_TP = old_joint.getParentFrame().findTransformInBaseFrame()
-            X_CN = old_joint.getChildFrame().findTransformInBaseFrame()
-            loc_p = X_TP.p()
-            ori_p = X_TP.R().convertRotationToBodyFixedXYZ()
-            loc_c = X_CN.p()
-            ori_c = X_CN.R().convertRotationToBodyFixedXYZ()
-
-            torso_body = body_set.get("torso")
-            head_body = body_set.get("neckhead")
-            j_idx = joint_set.getIndex("torso_neckhead")
-            joint_set.remove(j_idx)
-
-            weld = osim.WeldJoint(
-                "torso_neckhead",
-                torso_body,
-                loc_p,
-                ori_p,
-                head_body,
-                loc_c,
-                ori_c,
-            )
-            model.addJoint(weld)
-            model.finalizeConnections()
-            print("Welded 'torso_neckhead' (replaced 3-DOF CustomJoint with WeldJoint).")
-
-    # 2. Lump arm bodies into torso and remove arm bodies + joints
+    # 1. Lump arm bodies into torso using a read-only clone for initSystem() so we
+    # never mutate BodySet/JointSet on a Model that already has a live SimTK::System.
     if lump_arms and body_set.contains("torso"):
         present_arms = [b for b in ARM_BODIES if body_set.contains(b)]
         if present_arms:
-            state = model.initSystem()
-            torso = body_set.get("torso")
+            probe_model = osim.Model(model)
+            probe_state = probe_model.initSystem()
+            probe_bodies = probe_model.getBodySet()
+            probe_torso = probe_bodies.get("torso")
 
-            total_mass = float(torso.getMass())
-            t_com = torso.getMassCenter()
+            total_mass = float(probe_torso.getMass())
+            t_com = probe_torso.getMassCenter()
             coms_in_torso: list[tuple[float, np.ndarray, np.ndarray]] = [
                 (
                     total_mass,
                     np.array([t_com.get(0), t_com.get(1), t_com.get(2)], dtype=np.float64),
-                    _body_inertia_tensor_about_com(torso),
+                    _body_inertia_tensor_about_com(probe_torso),
                 )
             ]
 
             arm_mass_added = 0.0
             for bname in present_arms:
-                b = body_set.get(bname)
+                b = probe_bodies.get(bname)
                 m = float(b.getMass())
                 arm_mass_added += m
-                X_TB = b.findTransformBetween(state, torso)
+                X_TB = b.findTransformBetween(probe_state, probe_torso)
                 R = np.array(
                     [[X_TB.R().get(r, c) for c in range(3)] for r in range(3)],
                     dtype=np.float64,
@@ -191,6 +165,8 @@ def simplify_upper_limb(
                 I_rot = R @ _body_inertia_tensor_about_com(b) @ R.T
                 coms_in_torso.append((m, c_in_torso, I_rot))
 
+            del probe_state, probe_model
+
             M_new = sum(item[0] for item in coms_in_torso)
             C_new = sum(item[0] * item[1] for item in coms_in_torso) / M_new
             I_new = np.zeros((3, 3), dtype=np.float64)
@@ -200,6 +176,7 @@ def simplify_upper_limb(
                 I_pa = m * (float(np.dot(r_vec, r_vec)) * eye3 - np.outer(r_vec, r_vec))
                 I_new += I_rot + I_pa
 
+            torso = body_set.get("torso")
             torso.setMass(float(M_new))
             torso.setMassCenter(osim.Vec3(float(C_new[0]), float(C_new[1]), float(C_new[2])))
             torso.set_inertia(
@@ -225,11 +202,43 @@ def simplify_upper_limb(
                 if idx >= 0:
                     body_set.remove(idx)
 
-            model.finalizeConnections()
             print(
                 f"Removed {len(present_arms)} arm bodies & {len(removed_joints)} arm joints; "
-                f"added {arm_mass_added:.3f} kg into 'torso' (new torso mass={M_new:.3f} kg)."
+                f"added {arm_mass_added:.3f} kg into 'torso' (new torso mass={M_new:.3f} kg).",
+                flush=True,
             )
+
+    # 2. Replace torso_neckhead CustomJoint -> WeldJoint
+    if weld_neckhead and joint_set.contains("torso_neckhead"):
+        old_joint = joint_set.get("torso_neckhead")
+        if osim.WeldJoint.safeDownCast(old_joint) is None and body_set.contains("torso") and body_set.contains("neckhead"):
+            X_TP = old_joint.getParentFrame().findTransformInBaseFrame()
+            X_CN = old_joint.getChildFrame().findTransformInBaseFrame()
+            loc_p = osim.Vec3(float(X_TP.p().get(0)), float(X_TP.p().get(1)), float(X_TP.p().get(2)))
+            rp = X_TP.R().convertRotationToBodyFixedXYZ()
+            ori_p = osim.Vec3(float(rp.get(0)), float(rp.get(1)), float(rp.get(2)))
+            loc_c = osim.Vec3(float(X_CN.p().get(0)), float(X_CN.p().get(1)), float(X_CN.p().get(2)))
+            rc = X_CN.R().convertRotationToBodyFixedXYZ()
+            ori_c = osim.Vec3(float(rc.get(0)), float(rc.get(1)), float(rc.get(2)))
+
+            torso_body = body_set.get("torso")
+            head_body = body_set.get("neckhead")
+            j_idx = joint_set.getIndex("torso_neckhead")
+            joint_set.remove(j_idx)
+
+            weld = osim.WeldJoint(
+                "torso_neckhead",
+                torso_body,
+                loc_p,
+                ori_p,
+                head_body,
+                loc_c,
+                ori_c,
+            )
+            model.addJoint(weld)
+            print("Welded 'torso_neckhead' (replaced 3-DOF CustomJoint with WeldJoint).", flush=True)
+
+    model.finalizeConnections()
 
 
 def _ligament_attaches_to_body(lig, body_substr: str) -> bool:
