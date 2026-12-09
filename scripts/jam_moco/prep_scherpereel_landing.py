@@ -1094,13 +1094,17 @@ def _run_ik_tool(
         for m, w in marker_weights
     )
 
+    scaled_abs = str(scaled_model_path.resolve())
+    trc_abs = str(jump_trc_path.resolve())
+    ik_abs = str(ik_output_sto.resolve())
+
     xml_text = f"""<?xml version="1.0" encoding="UTF-8" ?>
 <OpenSimDocument Version="40000">
   <InverseKinematicsTool>
-    <model_file>{scaled_model_path.name}</model_file>
-    <marker_file>{jump_trc_path.name}</marker_file>
+    <model_file>{scaled_abs}</model_file>
+    <marker_file>{trc_abs}</marker_file>
     <time_range>{t0:.4f} {t1:.4f}</time_range>
-    <output_motion_file>{ik_output_sto.name}</output_motion_file>
+    <output_motion_file>{ik_abs}</output_motion_file>
     <report_errors>true</report_errors>
     <report_marker_locations>false</report_marker_locations>
     <IKTaskSet>
@@ -1113,7 +1117,8 @@ def _run_ik_tool(
 </OpenSimDocument>
 """
     ik_setup_xml.write_text(xml_text, encoding="utf-8")
-    ik = osim.InverseKinematicsTool(str(ik_setup_xml))
+    ik = osim.InverseKinematicsTool(str(ik_setup_xml.resolve()))
+    ik.setModel(osim.Model(scaled_abs))
     ok = ik.run()
     if not ok:
         raise RuntimeError(f"OpenSim InverseKinematicsTool failed for {ik_setup_xml}")
