@@ -392,6 +392,20 @@ def convert_jam_model_to_smooth_moco(
                 + (" ..." if len(patellar_ligs) > 6 else "")
             )
 
+        # Also remove SpringGeneralizedForce damping/springs on pf_* coordinates before welding pf_r/pf_l
+        pf_springs: list[str] = []
+        for i in range(force_set.getSize()):
+            force = force_set.get(i)
+            sgf = osim.SpringGeneralizedForce.safeDownCast(force)
+            if sgf is not None and sgf.get_coordinate().startswith("pf_"):
+                pf_springs.append(sgf.getName())
+        for sname in pf_springs:
+            idx = force_set.getIndex(sname)
+            if idx >= 0:
+                force_set.remove(idx)
+        if pf_springs:
+            print(f"Removed {len(pf_springs)} patellofemoral SpringGeneralizedForce(s) (lock_pfj=True).")
+
     # 1. Replace Blankevoort1991Ligament -> SmoothBlankevoort1991Ligament
     if smooth_ligaments:
         lig_names_to_replace: list[str] = []
@@ -493,21 +507,22 @@ def convert_jam_model_to_smooth_moco(
     processor = osim.ModelProcessor(model)
 
     # MocoCasADiSolver does not support locked coordinates; replace joints with WeldJoints instead.
+    # Note: ModelFactory::replaceJointWithWeldJoint expects bare joint names (e.g. "pf_r"), not "/jointset/pf_r".
     joints_to_weld: list[str] = []
     joint_set = model.getJointSet()
     if lock_pfj:
         for pf_jname in ("pf_r", "pf_l"):
             if joint_set.contains(pf_jname) and osim.WeldJoint.safeDownCast(joint_set.get(pf_jname)) is None:
-                joints_to_weld.append(f"/jointset/{pf_jname}")
+                joints_to_weld.append(pf_jname)
     # Also weld any joint whose coordinates are all marked default_locked
     for i in range(joint_set.getSize()):
         j = joint_set.get(i)
-        jpath = f"/jointset/{j.getName()}"
-        if jpath in joints_to_weld or osim.WeldJoint.safeDownCast(j) is not None:
+        jname = j.getName()
+        if jname in joints_to_weld or osim.WeldJoint.safeDownCast(j) is not None:
             continue
         nc = j.numCoordinates()
         if nc > 0 and all(j.get_coordinates(k).getDefaultLocked() for k in range(nc)):
-            joints_to_weld.append(jpath)
+            joints_to_weld.append(jname)
 
     if joints_to_weld:
         weld_vec = osim.StdVectorString()
