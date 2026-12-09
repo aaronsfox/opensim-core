@@ -88,8 +88,8 @@ def _build_landing_study(
         tracking.setAllowUnusedReferences(True)
         problem.addGoal(tracking)
 
-    # 2. Muscle effort goal (sum of squared controls)
-    effort = osim.MocoControlGoal("muscle_effort", effort_weight)
+    # 2. Actuator / muscle effort goal (sum of squared controls)
+    effort = osim.MocoControlGoal("control_effort", effort_weight)
     effort.setExponent(2)
     effort.setDivideByDisplacement(False)
     problem.addGoal(effort)
@@ -160,11 +160,50 @@ def _collect_acl_metrics(
     return metrics
 
 
+LENHART_ACL_FORCES = [
+    "/forceset/ACLpl1",
+    "/forceset/ACLpl2",
+    "/forceset/ACLpl3",
+    "/forceset/ACLpl4",
+    "/forceset/ACLpl5",
+    "/forceset/ACLpl6",
+    "/forceset/ACLam1",
+    "/forceset/ACLam2",
+    "/forceset/ACLam3",
+    "/forceset/ACLam4",
+    "/forceset/ACLam5",
+    "/forceset/ACLam6",
+]
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Single-leg landing Moco study: Baseline vs. ACL force minimization."
+        description="Jump landing Moco study: Baseline vs. ACL force minimization (torque or muscle driven)."
     )
     parser.add_argument("--model", required=True, type=Path, help="Reference JAM .osim model.")
+    parser.add_argument(
+        "--actuation",
+        choices=["torque", "muscle"],
+        default="muscle",
+        help="Actuation mode: 'torque' (locks PFJ + removes pf_contact/PT by default) or 'muscle' (DGF muscles + unlocked PFJ).",
+    )
+    parser.add_argument(
+        "--lock-pfj",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Override PFJ locking (default: True for torque mode, False for muscle mode).",
+    )
+    parser.add_argument(
+        "--lock-upper-limb",
+        action="store_true",
+        help="Lock neck/arm/elbow/wrist coordinates (recommended for lower-limb-only marker sets like Scherpereel 2023).",
+    )
+    parser.add_argument(
+        "--external-loads",
+        type=Path,
+        default=None,
+        help="Optional OpenSim ExternalLoads XML file (e.g., bilateral landing force plates).",
+    )
     parser.add_argument(
         "--surrogate",
         action="append",
@@ -177,8 +216,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--acl-forces",
         nargs="+",
-        default=["/forceset/ACLpl", "/forceset/ACLa"],
-        help="Component paths of ACL SmoothBlankevoort1991Ligament bundles.",
+        default=LENHART_ACL_FORCES,
+        help="Component paths of ACL SmoothBlankevoort1991Ligament bundles (defaults to lenhart2015's 12 ACL bundles).",
     )
     parser.add_argument(
         "--acl-metric",
@@ -227,10 +266,14 @@ def main() -> None:
     args.output_dir.mkdir(parents=True, exist_ok=True)
     surrogate_map = _parse_surrogates(args.surrogate)
 
-    smooth_model_path = args.output_dir / "landing_smooth_moco.osim"
+    smooth_model_path = args.output_dir / f"landing_{args.actuation}_smooth_moco.osim"
     model = convert_jam_model_to_smooth_moco(
         base_model_path=args.model,
         surrogate_map=surrogate_map,
+        actuation_mode=args.actuation,
+        lock_pfj=args.lock_pfj,
+        lock_upper_limb=args.lock_upper_limb,
+        external_loads_xml=args.external_loads,
         output_model_path=smooth_model_path,
     )
 

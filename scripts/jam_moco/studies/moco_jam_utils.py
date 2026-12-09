@@ -32,15 +32,96 @@ def _has_coinhsl() -> bool:
     return False
 
 
+PASSIVE_KNEE_COORDS = {
+    "knee_add_r",
+    "knee_rot_r",
+    "knee_tx_r",
+    "knee_ty_r",
+    "knee_tz_r",
+    "pf_flex_r",
+    "pf_rot_r",
+    "pf_tilt_r",
+    "pf_tx_r",
+    "pf_ty_r",
+    "pf_tz_r",
+    "pf_l_r3",
+    "pf_l_tx",
+    "pf_l_ty",
+}
+
+PELVIS_COORDS = {
+    "pelvis_tilt",
+    "pelvis_list",
+    "pelvis_rot",
+    "pelvis_tx",
+    "pelvis_ty",
+    "pelvis_tz",
+}
+
+UPPER_LIMB_AND_NECK_PREFIXES = (
+    "neck_",
+    "arm_",
+    "elbow_",
+    "pro_sup_",
+    "wrist_",
+)
+
+
+def _ligament_attaches_to_body(lig, body_substr: str) -> bool:
+    """Return True if any PathPoint of a ligament attaches to a frame containing body_substr."""
+    path = lig.getPath()
+    gp = None
+    try:
+        import opensim as osim
+
+        gp = osim.GeometryPath.safeDownCast(path)
+    except Exception:
+        gp = None
+    if gp is None:
+        return False
+    pps = gp.getPathPointSet()
+    for i in range(pps.getSize()):
+        pp = pps.get(i)
+        parent_name = pp.getParentFrame().getAbsolutePathString()
+        if body_substr in parent_name:
+            return True
+    return False
+
+
+def _add_coordinate_actuator(
+    model,
+    coord_name: str,
+    optimal_force: float,
+    name_prefix: str = "act",
+    min_control: float = -1.0,
+    max_control: float = 1.0,
+) -> None:
+    import opensim as osim
+
+    act = osim.CoordinateActuator(coord_name)
+    act.setName(f"{name_prefix}_{coord_name}")
+    act.setOptimalForce(float(optimal_force))
+    act.setMinControl(float(min_control))
+    act.setMaxControl(float(max_control))
+    model.addForce(act)
+
+
 def convert_jam_model_to_smooth_moco(
     base_model_path: Path,
     surrogate_map: dict[str, Path],
+    actuation_mode: str = "muscle",
+    lock_pfj: bool | None = None,
+    lock_upper_limb: bool = False,
+    external_loads_xml: Path | None = None,
     smooth_ligaments: bool = True,
     strain_smoothing_width: float = 0.002,
     force_smoothing_width: float = 1.0,
     contact_damping: float = 0.05,
     replace_muscles_with_dgf: bool = True,
     ignore_tendon_compliance: bool = True,
+    pelvis_residual_force: float = 50.0,
+    torque_optimal_force: float = 250.0,
+    muscle_reserve_force: float = 25.0,
     output_model_path: Path | None = None,
 ):
     """Convert a reference JAM `.osim` model into a Moco-smooth `opensim.Model`.
@@ -52,16 +133,89 @@ def convert_jam_model_to_smooth_moco(
     surrogate_map : dict[str, Path]
         Mapping from `Smith2018ArticularContactForce` component name (e.g.,
         `"tf_contact"`, `"pf_contact"`) to its trained surrogate JSON file.
+    actuation_mode : str
+        `"muscle"` (DeGroote-Fregly muscles + light reserves/residuals; keeps
+        `pf_r` unlocked and `pf_contact` active by default) or `"torque"`
+        (removes muscles, adds `CoordinateActuator`s on active DOFs, and locks
+        `pf_r` + removes `pf_contact` and patellar ligaments by default).
+    lock_pfj : bool | None
+        Explicitly lock `pf_r` and remove `pf_contact` + patellar ligaments.
+        If None, defaults to True for `actuation_mode="torque"` and False for
+        `actuation_mode="muscle"`.
+    lock_upper_limb : bool
+        If True, locks neck, shoulder, elbow, forearm, and wrist coordinates
+        (useful for lower-limb-only marker sets like Scherpereel 2023).
+    external_loads_xml : Path | None
+        Optional OpenSim ExternalLoads XML file (e.g., force-plate GRFs).
     smooth_ligaments : bool
         If True, replaces every `Blankevoort1991Ligament` in the ForceSet with
         `SmoothBlankevoort1991Ligament` preserving geometry path & parameters.
     """
     import opensim as osim
 
+    if actuation_mode not in ("muscle", "torque"):
+        raise ValueError(f"actuation_mode must be 'muscle' or 'torque', got: {actuation_mode}")
+
+    if lock_pfj is None:
+        lock_pfj = actuation_mode == "torque"
+
     model = osim.Model(str(base_model_path))
     model.finalizeConnections()
 
+    # 0. Optional coordinate locking (PFJ and/or upper limb)
+    coord_set = model.updCoordinateSet()
+    if lock_pfj:
+        locked_pf = []
+        for i in range(coord_set.getSize()):
+            c = coord_set.get(i)
+            cname = c.getName()
+            if cname.startswith("pf_"):
+                c.setDefaultLocked(True)
+                locked_pf.append(cname)
+        if locked_pf:
+            print(f"Locked patellofemoral coordinates ({len(locked_pf)}): {', '.join(locked_pf)}")
+
+    if lock_upper_limb:
+        locked_ul = []
+        for i in range(coord_set.getSize()):
+            c = coord_set.get(i)
+            cname = c.getName()
+            if cname.startswith(UPPER_LIMB_AND_NECK_PREFIXES):
+                c.setDefaultLocked(True)
+                locked_ul.append(cname)
+        if locked_ul:
+            print(f"Locked upper-limb/neck coordinates ({len(locked_ul)}): {', '.join(locked_ul)}")
+
     force_set = model.updForceSet()
+
+    # 0b. If PFJ is locked, remove pf_contact and patellar ligaments (PT1..6, lPFL*, mPFL*)
+    # so locking patella_r to femur_r does not stretch the patellar tendon during knee flexion.
+    effective_surrogate_map = dict(surrogate_map)
+    if lock_pfj:
+        if "pf_contact" in effective_surrogate_map:
+            print("Skipping 'pf_contact' surrogate because lock_pfj=True.")
+            effective_surrogate_map.pop("pf_contact")
+        pf_idx = force_set.getIndex("pf_contact")
+        if pf_idx >= 0:
+            force_set.remove(pf_idx)
+            print("Removed 'pf_contact' from ForceSet (lock_pfj=True).")
+
+        patellar_ligs: list[str] = []
+        for i in range(force_set.getSize()):
+            force = force_set.get(i)
+            lig = osim.Blankevoort1991Ligament.safeDownCast(force)
+            if lig is not None and _ligament_attaches_to_body(lig, "patella_r"):
+                patellar_ligs.append(lig.getName())
+        for lname in patellar_ligs:
+            idx = force_set.getIndex(lname)
+            if idx >= 0:
+                force_set.remove(idx)
+        if patellar_ligs:
+            print(
+                f"Removed {len(patellar_ligs)} patella_r-attached ligament(s) "
+                f"(lock_pfj=True): {', '.join(patellar_ligs[:6])}"
+                + (" ..." if len(patellar_ligs) > 6 else "")
+            )
 
     # 1. Replace Blankevoort1991Ligament -> SmoothBlankevoort1991Ligament
     if smooth_ligaments:
@@ -106,14 +260,14 @@ def convert_jam_model_to_smooth_moco(
             )
 
     # 2. Replace Smith2018ArticularContactForce -> SmoothSurrogateArticularContactForce
-    if surrogate_map:
+    if effective_surrogate_map:
         contact_names_to_remove: list[str] = []
         new_contacts: list[Any] = []
 
         for i in range(force_set.getSize()):
             force = force_set.get(i)
             fname = force.getName()
-            if fname not in surrogate_map:
+            if fname not in effective_surrogate_map:
                 continue
             smith = osim.Smith2018ArticularContactForce.safeDownCast(force)
             if smith is None:
@@ -128,7 +282,7 @@ def convert_jam_model_to_smooth_moco(
                 smith.getSocket("casting_mesh").getConnecteeAsObject()
             )
 
-            surr_path = Path(surrogate_map[fname]).resolve()
+            surr_path = Path(effective_surrogate_map[fname]).resolve()
             if not surr_path.exists():
                 raise FileNotFoundError(
                     f"Surrogate JSON for '{fname}' not found: {surr_path}"
@@ -158,17 +312,62 @@ def convert_jam_model_to_smooth_moco(
 
     model.finalizeConnections()
 
-    # 3. Apply standard Moco muscle operators via ModelProcessor
+    # 3. Apply actuation & external loads via ModelProcessor
     processor = osim.ModelProcessor(model)
-    if replace_muscles_with_dgf:
-        processor.append(osim.ModOpReplaceMusclesWithDeGrooteFregly2016())
-        processor.append(osim.ModOpIgnorePassiveFiberForcesDGF())
-        processor.append(osim.ModOpScaleActiveFiberForceCurveWidthDGF(1.5))
-    if ignore_tendon_compliance:
-        processor.append(osim.ModOpIgnoreTendonCompliance())
+    if actuation_mode == "torque":
+        processor.append(osim.ModOpRemoveMuscles())
+    else:
+        if replace_muscles_with_dgf:
+            processor.append(osim.ModOpReplaceMusclesWithDeGrooteFregly2016())
+            processor.append(osim.ModOpIgnorePassiveFiberForcesDGF())
+            processor.append(osim.ModOpScaleActiveFiberForceCurveWidthDGF(1.5))
+        if ignore_tendon_compliance:
+            processor.append(osim.ModOpIgnoreTendonCompliance())
+
+    if external_loads_xml is not None:
+        ext_path = Path(external_loads_xml).resolve()
+        if not ext_path.exists():
+            raise FileNotFoundError(f"ExternalLoads XML not found: {ext_path}")
+        processor.append(osim.ModOpAddExternalLoads(str(ext_path)))
+        print(f"Attached ExternalLoads from {ext_path}")
 
     moco_model = processor.process()
     moco_model.finalizeConnections()
+
+    # 4. Add CoordinateActuators (full torque actuators or muscle-mode reserves/residuals)
+    # Strictly exclude passive 6-DOF knee/PFJ secondary coordinates so contact + ligaments govern them.
+    moco_coords = moco_model.getCoordinateSet()
+    added_acts = 0
+    for i in range(moco_coords.getSize()):
+        c = moco_coords.get(i)
+        cname = c.getName()
+        if c.getDefaultLocked() or cname in PASSIVE_KNEE_COORDS:
+            continue
+        if cname in PELVIS_COORDS:
+            _add_coordinate_actuator(
+                moco_model, cname, pelvis_residual_force, name_prefix="residual"
+            )
+            added_acts += 1
+        elif actuation_mode == "torque":
+            opt_f = 100.0 if cname.startswith(("lumbar_",) + UPPER_LIMB_AND_NECK_PREFIXES) else torque_optimal_force
+            _add_coordinate_actuator(moco_model, cname, opt_f, name_prefix="torque")
+            added_acts += 1
+        else:
+            # Muscle mode: lumbar/upper-limb have no muscles in lenhart2015, so give them torque actuators;
+            # lower-limb joints get small reserves for dynamic feasibility.
+            if cname.startswith(("lumbar_",) + UPPER_LIMB_AND_NECK_PREFIXES):
+                _add_coordinate_actuator(moco_model, cname, 100.0, name_prefix="torque")
+            else:
+                _add_coordinate_actuator(
+                    moco_model, cname, muscle_reserve_force, name_prefix="reserve"
+                )
+            added_acts += 1
+
+    moco_model.finalizeConnections()
+    print(
+        f"Actuation mode='{actuation_mode}', lock_pfj={lock_pfj}: "
+        f"added {added_acts} CoordinateActuator(s) (excluding passive 6-DOF knee/PFJ coordinates)."
+    )
 
     if output_model_path is not None:
         output_model_path.parent.mkdir(parents=True, exist_ok=True)

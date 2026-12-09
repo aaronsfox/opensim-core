@@ -1,0 +1,918 @@
+#!/usr/bin/env python3
+"""
+Preprocess Scherpereel et al. (2023) AB05 C3D trials for OpenSim-JAM + Moco.
+
+Runs inside `opensim_jam_moco.sif` (uses OpenSim's built-in `C3DFileAdapter`,
+`ScaleTool`, and `InverseKinematicsTool`).
+
+What this script does:
+  1. Reads `static_3.c3d` and `jump_1.c3d` via `opensim.C3DFileAdapter`.
+  2. Rotates Vicon lab coordinates (Z-up) to OpenSim coordinates (Y-up) and
+     converts markers from mm -> m if needed.
+  3. Automatically detects and fixes the swapped `C7` / `STRN` / `LSHO` labels
+     in `static_3.c3d` (and checks `jump_1.c3d`) using pelvis-referenced
+     anatomical directions (anterior = STRN, posterior = C7, left = LSHO).
+  4. Filters markers (6 Hz, 5th-order zero-lag Butterworth) and force-plate
+     GRFs (20 Hz, 20 N threshold) per Scherpereel et al. (2023), exporting
+     `.trc`, `jump_1_grf.mot`, and `jump_1_external_loads.xml` (auto-mapping
+     specified force plates, e.g. 4 & 3, to `calcn_r` and `calcn_l` by COP
+     proximity to `RCAL` / `LCAL`).
+  5. Augments `lenhart2015.osim` with the 35 Scherpereel 2023 modified Helen
+     Hayes markers, runs `ScaleTool` (with secondary 6-DOF knee/PFJ DOFs locked)
+     to produce `lenhart2015_AB05_scaled.osim`, and runs `InverseKinematicsTool`
+     to produce `jump_1_ik.sto`.
+  6. Prints the detected landing contact window `[t0, t1]` and ready-to-run
+     surrogate training & Moco commands.
+
+Example (inside opensim_jam_moco.sif on HPC):
+  python3 scripts/jam_moco/prep_scherpereel_landing.py \\
+      --base-model models/lenhart2015/lenhart2015.osim \\
+      --static-c3d data/scherpereel_ab05/static_3.c3d \\
+      --jump-c3d data/scherpereel_ab05/jump_1.c3d \\
+      --subject-mass 75.0 \\
+      --landing-plates 4 3 \\
+      --output-dir data/scherpereel_ab05
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+
+def _butter_lowpass_zero_lag(
+    data: np.ndarray, cutoff_hz: float, fs_hz: float, order: int = 5
+) -> np.ndarray:
+    """Zero-lag Butterworth filter with linear interpolation across NaN gaps."""
+    from scipy.signal import butter, filtfilt
+
+    out = data.copy()
+    nyq = 0.5 * fs_hz
+    if cutoff_hz <= 0.0 or cutoff_hz >= nyq or out.shape[0] < 3 * (order + 1):
+        return out
+
+    b, a = butter(order, cutoff_hz / nyq, btype="low")
+    t_idx = np.arange(out.shape[0])
+    for col in range(out.shape[1]):
+        series = out[:, col]
+        valid = np.isfinite(series)
+        if valid.sum() < 3 * (order + 1):
+            continue
+        if not np.all(valid):
+            series = np.interp(t_idx, t_idx[valid], series[valid])
+        out[:, col] = filtfilt(b, a, series)
+    return out
+
+
+def _rotation_matrix_x(deg: float) -> np.ndarray:
+    rad = math.radians(deg)
+    c, s = math.cos(rad), math.sin(rad)
+    return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]], dtype=np.float64)
+
+
+def _rotation_matrix_y(deg: float) -> np.ndarray:
+    rad = math.radians(deg)
+    c, s = math.cos(rad), math.sin(rad)
+    return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], dtype=np.float64)
+
+
+def _rotation_matrix_z(deg: float) -> np.ndarray:
+    rad = math.radians(deg)
+    c, s = math.cos(rad), math.sin(rad)
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+
+
+def _table_vec3_to_dict(table) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    """Extract (times, {label: (N, 3) ndarray}) from an OpenSim TimeSeriesTableVec3."""
+    times = np.array(list(table.getIndependentColumn()), dtype=np.float64)
+    labels = list(table.getColumnLabels())
+    n = len(times)
+    out: dict[str, np.ndarray] = {}
+    for col_idx, lbl in enumerate(labels):
+        col = table.getDependentColumnAtIndex(col_idx)
+        arr = np.empty((n, 3), dtype=np.float64)
+        for r in range(n):
+            v = col.get(r)
+            arr[r, 0] = v.get(0)
+            arr[r, 1] = v.get(1)
+            arr[r, 2] = v.get(2)
+        # Treat exact (0,0,0) dropouts as NaN for markers
+        out[lbl.strip()] = arr
+    return times, out
+
+
+def _apply_rotation_and_units(
+    markers: dict[str, np.ndarray], rot: np.ndarray
+) -> tuple[dict[str, np.ndarray], float]:
+    """Convert mm -> m if median norm > 10 and apply 3x3 lab->OpenSim rotation."""
+    norms = []
+    for arr in markers.values():
+        finite = np.all(np.isfinite(arr), axis=1) & (np.linalg.norm(arr, axis=1) > 1e-9)
+        if np.any(finite):
+            norms.append(float(np.median(np.linalg.norm(arr[finite], axis=1))))
+    scale = 1e-3 if (norms and float(np.median(norms)) > 10.0) else 1.0
+
+    transformed: dict[str, np.ndarray] = {}
+    for lbl, arr in markers.items():
+        pts = arr.copy()
+        zero_mask = np.linalg.norm(pts, axis=1) < 1e-9
+        pts[zero_mask] = np.nan
+        pts = (pts * scale) @ rot.T
+        transformed[lbl] = pts
+    return transformed, scale
+
+
+def _fix_swapped_torso_markers(
+    markers: dict[str, np.ndarray], trial_label: str
+) -> dict[str, np.ndarray]:
+    """Disambiguate C7, STRN, and LSHO using pelvis-referenced anatomical axes.
+
+    Scherpereel et al. (2023) Fig. 2:
+      - LSHO: left acromion (most lateral along pelvis +left axis)
+      - STRN: anterior sternum (more anterior along pelvis +forward axis)
+      - C7:   posterior base of neck (more posterior along pelvis +forward axis)
+    """
+    required_pelvis = ("RASI", "LASI", "RPSI", "LPSI")
+    torso_keys = ("C7", "STRN", "LSHO")
+    if not all(k in markers for k in required_pelvis + torso_keys):
+        print(f"[{trial_label}] Skipping C7/STRN/LSHO check (missing required markers).")
+        return markers
+
+    def _med(name: str) -> np.ndarray:
+        return np.nanmedian(markers[name], axis=0)
+
+    rasi, lasi = _med("RASI"), _med("LASI")
+    rpsi, lpsi = _med("RPSI"), _med("LPSI")
+    mid_asis = 0.5 * (rasi + lasi)
+    mid_psis = 0.5 * (rpsi + lpsi)
+    pelvis_mid = 0.5 * (mid_asis + mid_psis)
+
+    forward = mid_asis - mid_psis
+    forward /= np.linalg.norm(forward) + 1e-12
+    left = lasi - rasi
+    left /= np.linalg.norm(left) + 1e-12
+
+    rel = {k: _med(k) - pelvis_mid for k in torso_keys}
+    left_proj = {k: float(np.dot(rel[k], left)) for k in torso_keys}
+    fwd_proj = {k: float(np.dot(rel[k], forward)) for k in torso_keys}
+
+    # 1. Most lateral on the left side is LSHO
+    lsho_src = max(torso_keys, key=lambda k: left_proj[k])
+    remaining = [k for k in torso_keys if k != lsho_src]
+    # 2. Among the two midline markers, more anterior is STRN, more posterior is C7
+    strn_src = max(remaining, key=lambda k: fwd_proj[k])
+    c7_src = [k for k in remaining if k != strn_src][0]
+
+    mapping = {"LSHO": lsho_src, "STRN": strn_src, "C7": c7_src}
+    swapped = any(dst != src for dst, src in mapping.items())
+    if swapped:
+        print(
+            f"[{trial_label}] Detected swapped torso labels! Remapping "
+            f"(canonical <- original): {mapping}"
+        )
+        print(
+            f"  Projections along pelvis +left:    { {k: round(v, 3) for k, v in left_proj.items()} }"
+        )
+        print(
+            f"  Projections along pelvis +forward: { {k: round(v, 3) for k, v in fwd_proj.items()} }"
+        )
+        fixed = dict(markers)
+        for dst, src in mapping.items():
+            fixed[dst] = markers[src].copy()
+        return fixed
+
+    print(f"[{trial_label}] Torso markers (C7, STRN, LSHO) are already anatomically consistent.")
+    return markers
+
+
+def _write_trc(
+    path: Path, times: np.ndarray, markers: dict[str, np.ndarray], rate_hz: float
+) -> None:
+    """Write an OpenSim-compatible .trc file in meters."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    labels = list(markers.keys())
+    n_frames = len(times)
+    n_markers = len(labels)
+
+    lines = [
+        f"PathFileType\t4\t(X/Y/Z)\t{path.name}",
+        "DataRate\tCameraRate\tNumFrames\tNumMarkers\tUnits\tOrigDataRate\tOrigDataStartFrame\tOrigNumFrames",
+        f"{rate_hz:.3f}\t{rate_hz:.3f}\t{n_frames}\t{n_markers}\tm\t{rate_hz:.3f}\t1\t{n_frames}",
+        "Frame#\tTime\t" + "\t\t\t".join(labels) + "\t\t",
+        "\t\t" + "\t".join(f"X{i+1}\tY{i+1}\tZ{i+1}" for i in range(n_markers)),
+        "",
+    ]
+
+    for r in range(n_frames):
+        row = [str(r + 1), f"{times[r]:.6f}"]
+        for lbl in labels:
+            xyz = markers[lbl][r]
+            if np.all(np.isfinite(xyz)):
+                row.extend([f"{xyz[0]:.6f}", f"{xyz[1]:.6f}", f"{xyz[2]:.6f}"])
+            else:
+                row.extend(["", "", ""])
+        lines.append("\t".join(row))
+
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _extract_and_write_grf(
+    forces_table,
+    rot: np.ndarray,
+    landing_plates: list[int],
+    markers: dict[str, np.ndarray],
+    marker_times: np.ndarray,
+    mot_path: Path,
+    ext_loads_xml_path: Path,
+    grf_cutoff_hz: float = 20.0,
+    grf_threshold_n: float = 20.0,
+) -> tuple[float, float, dict[int, str]]:
+    """Filter force plates, assign landing plates to calcn_r/calcn_l, and write .mot + ExternalLoads XML."""
+    f_times, f_dict = _table_vec3_to_dict(forces_table)
+    fs_grf = 1.0 / float(np.median(np.diff(f_times))) if len(f_times) > 1 else 1000.0
+
+    # Identify available force plate numbers from C3DFileAdapter labels (f1, p1, m1, ...)
+    plate_ids = sorted(
+        {
+            int(k[1:])
+            for k in f_dict
+            if k.startswith("f") and k[1:].isdigit()
+        }
+    )
+    print(f"Detected force plates in jump C3D: {plate_ids} (fs={fs_grf:.1f} Hz)")
+
+    # Determine point/moment mm->m scale
+    p_norms = []
+    for pid in plate_ids:
+        if f"p{pid}" in f_dict:
+            arr = f_dict[f"p{pid}"]
+            nz = np.linalg.norm(arr, axis=1) > 1e-9
+            if np.any(nz):
+                p_norms.append(float(np.median(np.linalg.norm(arr[nz], axis=1))))
+    pos_scale = 1e-3 if (p_norms and float(np.median(p_norms)) > 10.0) else 1.0
+
+    processed_plates: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    for pid in plate_ids:
+        f_raw = f_dict[f"f{pid}"] @ rot.T
+        p_raw = (f_dict[f"p{pid}"] * pos_scale) @ rot.T
+        m_raw = (f_dict[f"m{pid}"] * pos_scale) @ rot.T
+
+        f_filt = _butter_lowpass_zero_lag(f_raw, grf_cutoff_hz, fs_grf, order=5)
+        p_filt = _butter_lowpass_zero_lag(p_raw, grf_cutoff_hz, fs_grf, order=5)
+        m_filt = _butter_lowpass_zero_lag(m_raw, grf_cutoff_hz, fs_grf, order=5)
+
+        # Threshold by vertical GRF (OpenSim +Y)
+        inactive = f_filt[:, 1] < grf_threshold_n
+        f_filt[inactive] = 0.0
+        p_filt[inactive] = 0.0
+        m_filt[inactive] = 0.0
+
+        processed_plates[pid] = (f_filt, p_filt, m_filt)
+
+    # Detect landing window from requested landing_plates
+    active_mask = np.zeros(len(f_times), dtype=bool)
+    for pid in landing_plates:
+        if pid not in processed_plates:
+            raise ValueError(
+                f"Requested landing plate {pid} not found in C3D (available: {plate_ids})."
+            )
+        active_mask |= processed_plates[pid][0][:, 1] >= grf_threshold_n
+
+    if np.any(active_mask):
+        idx_active = np.where(active_mask)[0]
+        t0 = float(f_times[idx_active[0]])
+        t1 = float(f_times[idx_active[-1]])
+    else:
+        t0, t1 = float(f_times[0]), float(f_times[-1])
+        print("WARNING: No frames exceeded GRF threshold on landing plates; using full trial range.")
+
+    # Auto-assign each landing plate to calcn_r or calcn_l by COP proximity to RCAL/LCAL
+    plate_to_body: dict[int, str] = {}
+    rcal = markers.get("RCAL")
+    lcal = markers.get("LCAL")
+    for pid in landing_plates:
+        f_arr, p_arr, _ = processed_plates[pid]
+        contact = f_arr[:, 1] >= grf_threshold_n
+        if not np.any(contact) or rcal is None or lcal is None:
+            plate_to_body[pid] = "calcn_r" if pid == landing_plates[0] else "calcn_l"
+            continue
+        cop_med = np.nanmedian(p_arr[contact], axis=0)
+        t_mid = float(np.median(f_times[contact]))
+        m_idx = int(np.argmin(np.abs(marker_times - t_mid)))
+        d_r = float(np.linalg.norm(cop_med[[0, 2]] - rcal[m_idx, [0, 2]]))
+        d_l = float(np.linalg.norm(cop_med[[0, 2]] - lcal[m_idx, [0, 2]]))
+        body = "calcn_r" if d_r <= d_l else "calcn_l"
+        plate_to_body[pid] = body
+        print(
+            f"Plate {pid}: peak Fy={np.max(f_arr[:, 1]):.1f} N, "
+            f"dist(COP, RCAL)={d_r:.3f} m, dist(COP, LCAL)={d_l:.3f} m -> {body}"
+        )
+
+    # Write OpenSim .mot file
+    mot_path.parent.mkdir(parents=True, exist_ok=True)
+    col_names = ["time"]
+    col_arrays = [f_times[:, None]]
+    for pid in plate_ids:
+        f_arr, p_arr, m_arr = processed_plates[pid]
+        col_names.extend(
+            [
+                f"ground_force_{pid}_vx",
+                f"ground_force_{pid}_vy",
+                f"ground_force_{pid}_vz",
+                f"ground_force_{pid}_px",
+                f"ground_force_{pid}_py",
+                f"ground_force_{pid}_pz",
+                f"ground_torque_{pid}_x",
+                f"ground_torque_{pid}_y",
+                f"ground_torque_{pid}_z",
+            ]
+        )
+        col_arrays.extend([f_arr, p_arr, m_arr])
+
+    mat = np.hstack(col_arrays)
+    header = [
+        mot_path.name,
+        "version=1",
+        f"nRows={mat.shape[0]}",
+        f"nColumns={mat.shape[1]}",
+        "inDegrees=no",
+        "endheader",
+        "\t".join(col_names),
+    ]
+    with mot_path.open("w", encoding="utf-8") as fh:
+        fh.write("\n".join(header) + "\n")
+        np.savetxt(fh, mat, delimiter="\t", fmt="%.6f")
+    print(f"Wrote filtered GRF table to {mot_path}")
+
+    # Write OpenSim ExternalLoads XML
+    force_blocks = []
+    for pid, body in plate_to_body.items():
+        side = "right" if body == "calcn_r" else "left"
+        force_blocks.append(
+            f"""      <ExternalForce name="grf_{side}_plate{pid}">
+        <applied_to_body>{body}</applied_to_body>
+        <force_expressed_in_body>ground</force_expressed_in_body>
+        <point_expressed_in_body>ground</point_expressed_in_body>
+        <force_identifier>ground_force_{pid}_v</force_identifier>
+        <point_identifier>ground_force_{pid}_p</point_identifier>
+        <torque_identifier>ground_torque_{pid}_</torque_identifier>
+      </ExternalForce>"""
+        )
+
+    xml_text = f"""<?xml version="1.0" encoding="UTF-8" ?>
+<OpenSimDocument Version="40000">
+  <ExternalLoads name="jump_1_external_loads">
+    <objects>
+{chr(10).join(force_blocks)}
+    </objects>
+    <datafile>{mot_path.name}</datafile>
+  </ExternalLoads>
+</OpenSimDocument>
+"""
+    ext_loads_xml_path.write_text(xml_text, encoding="utf-8")
+    print(f"Wrote ExternalLoads XML to {ext_loads_xml_path}")
+
+    return t0, t1, plate_to_body
+
+
+def _add_scherpereel_markers_to_lenhart(base_model_path: Path, out_model_path: Path) -> None:
+    """Clone lenhart2015.osim and attach the 35 Scherpereel (2023) markers."""
+    import opensim as osim
+
+    model = osim.Model(str(base_model_path))
+    model.finalizeConnections()
+
+    # Reference locations from lenhart2015.osim (verified directly from XML)
+    # Format: name -> (parent_body_path, (x, y, z), fixed_during_marker_placement)
+    scherpereel_markers: dict[str, tuple[str, tuple[float, float, float], bool]] = {
+        # Torso
+        "LSHO": ("/bodyset/torso", (-0.0259, 0.3754, -0.1928), True),
+        "STRN": ("/bodyset/torso", (0.0650, 0.3100, 0.0000), False),
+        "C7": ("/bodyset/torso", (-0.0850, 0.4300, 0.0000), True),
+        # Pelvis
+        "RASI": ("/bodyset/pelvis", (0.0467, -0.0002, 0.1266), True),
+        "LASI": ("/bodyset/pelvis", (0.0427, 0.0017, -0.1287), True),
+        "RPSI": ("/bodyset/pelvis", (-0.1965, 0.0285, 0.0516), True),
+        "LPSI": ("/bodyset/pelvis", (-0.1932, 0.0372, -0.0542), True),
+        # Right femur (anatomical + cluster)
+        "RGTR": ("/bodyset/femur_r", (-0.0100, -0.0100, 0.1050), False),
+        "RKNE": ("/bodyset/femur_r", (0.0013, -0.3667, 0.0702), True),
+        "RMKNE": ("/bodyset/femur_r", (0.0013, -0.3667, -0.0550), True),
+        "RTHC": ("/bodyset/femur_r", (0.0847, -0.1518, 0.0941), False),
+        "RTHL": ("/bodyset/femur_r", (-0.0675, -0.1486, 0.0739), False),
+        "RTHR": ("/bodyset/femur_r", (-0.0654, -0.2222, 0.0589), False),
+        # Left femur (anatomical + cluster)
+        "LGTR": ("/bodyset/femur_l", (-0.0100, -0.0100, -0.1050), False),
+        "LKNE": ("/bodyset/femur_l", (0.0000, -0.3701, -0.0555), True),
+        "LMKNE": ("/bodyset/femur_l", (0.0000, -0.3701, 0.0555), True),
+        "LTHC": ("/bodyset/femur_l", (0.0813, -0.1808, -0.0892), False),
+        "LTHL": ("/bodyset/femur_l", (0.0950, -0.2585, -0.0653), False),
+        "LTHR": ("/bodyset/femur_l", (-0.0649, -0.1951, -0.0700), False),
+        # Right tibia (anatomical + cluster)
+        "RANK": ("/bodyset/tibia_r", (-0.0085, -0.3963, 0.0493), True),
+        "RMANK": ("/bodyset/tibia_r", (-0.0085, -0.3963, -0.0450), True),
+        "RSHC": ("/bodyset/tibia_r", (0.0282, -0.1278, 0.0885), False),
+        "RSHL": ("/bodyset/tibia_r", (0.0280, -0.2013, 0.0740), False),
+        "RSHR": ("/bodyset/tibia_r", (-0.0834, -0.1179, 0.0469), False),
+        # Left tibia (anatomical + cluster)
+        "LANK": ("/bodyset/tibia_l", (0.0023, -0.3875, -0.0469), True),
+        "LMANK": ("/bodyset/tibia_l", (0.0023, -0.3875, 0.0450), True),
+        "LSHC": ("/bodyset/tibia_l", (0.0449, -0.0849, -0.0678), False),
+        "LSHL": ("/bodyset/tibia_l", (-0.0655, -0.0789, -0.0486), False),
+        "LSHR": ("/bodyset/tibia_l", (-0.0731, -0.1563, -0.0536), False),
+        # Right foot
+        "RCAL": ("/bodyset/calcn_r", (-0.0252, 0.0181, -0.0101), True),
+        "RMT5": ("/bodyset/calcn_r", (0.1734, -0.0001, 0.0628), True),
+        "RMT1": ("/bodyset/calcn_r", (0.1900, 0.0050, -0.0450), True),
+        # Left foot
+        "LCAL": ("/bodyset/calcn_l", (-0.0252, 0.0181, 0.0101), True),
+        "LMT5": ("/bodyset/calcn_l", (0.1601, 0.0052, -0.0664), True),
+        "LMT1": ("/bodyset/calcn_l", (0.1900, 0.0050, 0.0450), True),
+    }
+
+    # Replace existing marker set cleanly so only Scherpereel 2023 markers are present
+    mset = model.updMarkerSet()
+    mset.clearAndDestroy()
+    for mname, (frame_path, loc, fixed) in scherpereel_markers.items():
+        m = osim.Marker()
+        m.setName(mname)
+        m.setParentFrameName(frame_path)
+        m.set_location(osim.Vec3(loc[0], loc[1], loc[2]))
+        m.set_fixed(fixed)
+        model.addMarker(m)
+
+    model.finalizeConnections()
+    out_model_path.parent.mkdir(parents=True, exist_ok=True)
+    model.printToXML(str(out_model_path))
+    print(f"Saved lenhart2015 model with 35 Scherpereel markers to {out_model_path}")
+
+
+def _run_scale_tool(
+    marker_model_path: Path,
+    static_trc_path: Path,
+    static_t0: float,
+    static_t1: float,
+    subject_mass: float,
+    scaled_model_path: Path,
+    scale_setup_xml: Path,
+) -> None:
+    """Generate ScaleTool XML and scale lenhart2015 to AB05."""
+    import opensim as osim
+
+    # Lock secondary 6-DOF knee/PFJ & upper-limb coordinates during static pose fitting
+    locked_coords = [
+        "knee_add_r", "knee_rot_r", "knee_tx_r", "knee_ty_r", "knee_tz_r",
+        "pf_flex_r", "pf_rot_r", "pf_tilt_r", "pf_tx_r", "pf_ty_r", "pf_tz_r",
+        "neck_ext", "neck_latbend", "neck_rot",
+        "arm_add_r", "arm_flex_r", "arm_rot_r", "elbow_flex_r", "pro_sup_r", "wrist_flex_r",
+        "arm_add_l", "arm_flex_l", "arm_rot_l", "elbow_flex_l", "pro_sup_l", "wrist_flex_l",
+        "mtp_angle_r", "mtp_angle_l",
+    ]
+    coord_tasks = "\n".join(
+        f"""          <IKCoordinateTask name="{c}">
+            <apply>true</apply>
+            <weight>1000</weight>
+            <value_type>default_value</value_type>
+            <value>0</value>
+          </IKCoordinateTask>"""
+        for c in locked_coords
+    )
+
+    anatomical_markers = [
+        ("RASI", 10), ("LASI", 10), ("RPSI", 10), ("LPSI", 10),
+        ("C7", 5), ("STRN", 5), ("LSHO", 5),
+        ("RGTR", 2), ("LGTR", 2),
+        ("RKNE", 10), ("RMKNE", 10), ("LKNE", 10), ("LMKNE", 10),
+        ("RANK", 10), ("RMANK", 10), ("LANK", 10), ("LMANK", 10),
+        ("RCAL", 10), ("RMT1", 5), ("RMT5", 5),
+        ("LCAL", 10), ("LMT1", 5), ("LMT5", 5),
+        ("RTHC", 1), ("RTHL", 1), ("RTHR", 1),
+        ("LTHC", 1), ("LTHL", 1), ("LTHR", 1),
+        ("RSHC", 1), ("RSHL", 1), ("RSHR", 1),
+        ("LSHC", 1), ("LSHL", 1), ("LSHR", 1),
+    ]
+    marker_tasks = "\n".join(
+        f"""          <IKMarkerTask name="{m}">
+            <apply>true</apply>
+            <weight>{w}</weight>
+          </IKMarkerTask>"""
+        for m, w in anatomical_markers
+    )
+
+    xml_text = f"""<?xml version="1.0" encoding="UTF-8" ?>
+<OpenSimDocument Version="40000">
+  <ScaleTool name="AB05_scale">
+    <mass>{subject_mass:.3f}</mass>
+    <height>-1</height>
+    <age>-1</age>
+    <GenericModelMaker>
+      <model_file>{marker_model_path.name}</model_file>
+    </GenericModelMaker>
+    <ModelScaler>
+      <apply>true</apply>
+      <scaling_order>measurements</scaling_order>
+      <MeasurementSet>
+        <objects>
+          <Measurement name="pelvis">
+            <apply>true</apply>
+            <MarkerPairSet>
+              <objects>
+                <MarkerPair><markers>RASI LASI</markers></MarkerPair>
+                <MarkerPair><markers>RASI RPSI</markers></MarkerPair>
+                <MarkerPair><markers>LASI LPSI</markers></MarkerPair>
+              </objects>
+            </MarkerPairSet>
+            <BodyScaleSet>
+              <objects>
+                <BodyScale name="pelvis"><axes>X Y Z</axes></BodyScale>
+              </objects>
+            </BodyScaleSet>
+          </Measurement>
+          <Measurement name="torso">
+            <apply>true</apply>
+            <MarkerPairSet>
+              <objects>
+                <MarkerPair><markers>RPSI C7</markers></MarkerPair>
+                <MarkerPair><markers>LPSI C7</markers></MarkerPair>
+                <MarkerPair><markers>LASI LSHO</markers></MarkerPair>
+              </objects>
+            </MarkerPairSet>
+            <BodyScaleSet>
+              <objects>
+                <BodyScale name="torso"><axes>X Y Z</axes></BodyScale>
+                <BodyScale name="neckhead"><axes>X Y Z</axes></BodyScale>
+                <BodyScale name="humerus_r"><axes>X Y Z</axes></BodyScale>
+                <BodyScale name="ulna_r"><axes>X Y Z</axes></BodyScale>
+                <BodyScale name="radius_r"><axes>X Y Z</axes></BodyScale>
+                <BodyScale name="hand_r"><axes>X Y Z</axes></BodyScale>
+                <BodyScale name="humerus_l"><axes>X Y Z</axes></BodyScale>
+                <BodyScale name="ulna_l"><axes>X Y Z</axes></BodyScale>
+                <BodyScale name="radius_l"><axes>X Y Z</axes></BodyScale>
+                <BodyScale name="hand_l"><axes>X Y Z</axes></BodyScale>
+              </objects>
+            </BodyScaleSet>
+          </Measurement>
+          <Measurement name="femur_r">
+            <apply>true</apply>
+            <MarkerPairSet>
+              <objects>
+                <MarkerPair><markers>RASI RKNE</markers></MarkerPair>
+                <MarkerPair><markers>RGTR RKNE</markers></MarkerPair>
+              </objects>
+            </MarkerPairSet>
+            <BodyScaleSet>
+              <objects>
+                <BodyScale name="femur_r"><axes>X Y Z</axes></BodyScale>
+                <BodyScale name="femur_distal_r"><axes>X Y Z</axes></BodyScale>
+                <BodyScale name="patella_r"><axes>X Y Z</axes></BodyScale>
+              </objects>
+            </BodyScaleSet>
+          </Measurement>
+          <Measurement name="femur_l">
+            <apply>true</apply>
+            <MarkerPairSet>
+              <objects>
+                <MarkerPair><markers>LASI LKNE</markers></MarkerPair>
+                <MarkerPair><markers>LGTR LKNE</markers></MarkerPair>
+              </objects>
+            </MarkerPairSet>
+            <BodyScaleSet>
+              <objects>
+                <BodyScale name="femur_l"><axes>X Y Z</axes></BodyScale>
+                <BodyScale name="patella_l"><axes>X Y Z</axes></BodyScale>
+              </objects>
+            </BodyScaleSet>
+          </Measurement>
+          <Measurement name="tibia_r">
+            <apply>true</apply>
+            <MarkerPairSet>
+              <objects>
+                <MarkerPair><markers>RKNE RANK</markers></MarkerPair>
+                <MarkerPair><markers>RMKNE RMANK</markers></MarkerPair>
+              </objects>
+            </MarkerPairSet>
+            <BodyScaleSet>
+              <objects>
+                <BodyScale name="tibia_r"><axes>X Y Z</axes></BodyScale>
+                <BodyScale name="tibia_proximal_r"><axes>X Y Z</axes></BodyScale>
+              </objects>
+            </BodyScaleSet>
+          </Measurement>
+          <Measurement name="tibia_l">
+            <apply>true</apply>
+            <MarkerPairSet>
+              <objects>
+                <MarkerPair><markers>LKNE LANK</markers></MarkerPair>
+                <MarkerPair><markers>LMKNE LMANK</markers></MarkerPair>
+              </objects>
+            </MarkerPairSet>
+            <BodyScaleSet>
+              <objects>
+                <BodyScale name="tibia_l"><axes>X Y Z</axes></BodyScale>
+              </objects>
+            </BodyScaleSet>
+          </Measurement>
+          <Measurement name="foot_r">
+            <apply>true</apply>
+            <MarkerPairSet>
+              <objects>
+                <MarkerPair><markers>RCAL RMT5</markers></MarkerPair>
+                <MarkerPair><markers>RCAL RMT1</markers></MarkerPair>
+              </objects>
+            </MarkerPairSet>
+            <BodyScaleSet>
+              <objects>
+                <BodyScale name="talus_r"><axes>X Y Z</axes></BodyScale>
+                <BodyScale name="calcn_r"><axes>X Y Z</axes></BodyScale>
+                <BodyScale name="toes_r"><axes>X Y Z</axes></BodyScale>
+              </objects>
+            </BodyScaleSet>
+          </Measurement>
+          <Measurement name="foot_l">
+            <apply>true</apply>
+            <MarkerPairSet>
+              <objects>
+                <MarkerPair><markers>LCAL LMT5</markers></MarkerPair>
+                <MarkerPair><markers>LCAL LMT1</markers></MarkerPair>
+              </objects>
+            </MarkerPairSet>
+            <BodyScaleSet>
+              <objects>
+                <BodyScale name="talus_l"><axes>X Y Z</axes></BodyScale>
+                <BodyScale name="calcn_l"><axes>X Y Z</axes></BodyScale>
+                <BodyScale name="toes_l"><axes>X Y Z</axes></BodyScale>
+              </objects>
+            </BodyScaleSet>
+          </Measurement>
+        </objects>
+      </MeasurementSet>
+      <marker_file>{static_trc_path.name}</marker_file>
+      <time_range>{static_t0:.4f} {static_t1:.4f}</time_range>
+      <preserve_mass_distribution>true</preserve_mass_distribution>
+      <output_model_file>Unassigned</output_model_file>
+      <output_scale_file>AB05_scale_factors.xml</output_scale_file>
+    </ModelScaler>
+    <MarkerPlacer>
+      <apply>true</apply>
+      <IKTaskSet>
+        <objects>
+{marker_tasks}
+{coord_tasks}
+        </objects>
+      </IKTaskSet>
+      <marker_file>{static_trc_path.name}</marker_file>
+      <time_range>{static_t0:.4f} {static_t1:.4f}</time_range>
+      <output_model_file>{scaled_model_path.name}</output_model_file>
+      <output_motion_file>static_pose_ik.mot</output_motion_file>
+      <max_marker_movement>-1</max_marker_movement>
+    </MarkerPlacer>
+  </ScaleTool>
+</OpenSimDocument>
+"""
+    scale_setup_xml.write_text(xml_text, encoding="utf-8")
+    tool = osim.ScaleTool(str(scale_setup_xml))
+    ok = tool.run()
+    if not ok:
+        raise RuntimeError(f"OpenSim ScaleTool failed for {scale_setup_xml}")
+    print(f"Scaled model saved to {scaled_model_path}")
+
+
+def _run_ik_tool(
+    scaled_model_path: Path,
+    jump_trc_path: Path,
+    t0: float,
+    t1: float,
+    ik_output_sto: Path,
+    ik_setup_xml: Path,
+) -> None:
+    """Run InverseKinematicsTool on jump_1.trc with secondary knee/PFJ DOFs locked."""
+    import opensim as osim
+
+    locked_coords = [
+        "knee_add_r", "knee_rot_r", "knee_tx_r", "knee_ty_r", "knee_tz_r",
+        "pf_flex_r", "pf_rot_r", "pf_tilt_r", "pf_tx_r", "pf_ty_r", "pf_tz_r",
+        "neck_ext", "neck_latbend", "neck_rot",
+        "arm_add_r", "arm_flex_r", "arm_rot_r", "elbow_flex_r", "pro_sup_r", "wrist_flex_r",
+        "arm_add_l", "arm_flex_l", "arm_rot_l", "elbow_flex_l", "pro_sup_l", "wrist_flex_l",
+        "mtp_angle_r", "mtp_angle_l",
+    ]
+    coord_tasks = "\n".join(
+        f"""        <IKCoordinateTask name="{c}">
+          <apply>true</apply>
+          <weight>1000</weight>
+          <value_type>default_value</value_type>
+          <value>0</value>
+        </IKCoordinateTask>"""
+        for c in locked_coords
+    )
+
+    # Higher weight on rigid-segment clusters + anatomical landmarks during dynamic landing
+    marker_weights = [
+        ("RASI", 10), ("LASI", 10), ("RPSI", 10), ("LPSI", 10),
+        ("C7", 5), ("STRN", 5), ("LSHO", 5),
+        ("RTHC", 10), ("RTHL", 10), ("RTHR", 10),
+        ("LTHC", 10), ("LTHL", 10), ("LTHR", 10),
+        ("RKNE", 5), ("RMKNE", 2), ("LKNE", 5), ("LMKNE", 2),
+        ("RSHC", 10), ("RSHL", 10), ("RSHR", 10),
+        ("LSHC", 10), ("LSHL", 10), ("LSHR", 10),
+        ("RANK", 5), ("RMANK", 2), ("LANK", 5), ("LMANK", 2),
+        ("RCAL", 10), ("RMT1", 5), ("RMT5", 5),
+        ("LCAL", 10), ("LMT1", 5), ("LMT5", 5),
+    ]
+    marker_tasks = "\n".join(
+        f"""        <IKMarkerTask name="{m}">
+          <apply>true</apply>
+          <weight>{w}</weight>
+        </IKMarkerTask>"""
+        for m, w in marker_weights
+    )
+
+    xml_text = f"""<?xml version="1.0" encoding="UTF-8" ?>
+<OpenSimDocument Version="40000">
+  <InverseKinematicsTool>
+    <model_file>{scaled_model_path.name}</model_file>
+    <marker_file>{jump_trc_path.name}</marker_file>
+    <time_range>{t0:.4f} {t1:.4f}</time_range>
+    <output_motion_file>{ik_output_sto.name}</output_motion_file>
+    <report_errors>true</report_errors>
+    <report_marker_locations>false</report_marker_locations>
+    <IKTaskSet>
+      <objects>
+{marker_tasks}
+{coord_tasks}
+      </objects>
+    </IKTaskSet>
+  </InverseKinematicsTool>
+</OpenSimDocument>
+"""
+    ik_setup_xml.write_text(xml_text, encoding="utf-8")
+    ik = osim.InverseKinematicsTool(str(ik_setup_xml))
+    ok = ik.run()
+    if not ok:
+        raise RuntimeError(f"OpenSim InverseKinematicsTool failed for {ik_setup_xml}")
+    print(f"Inverse kinematics saved to {ik_output_sto}")
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Preprocess Scherpereel 2023 AB05 static + jump C3Ds for OpenSim-JAM + Moco."
+    )
+    parser.add_argument("--base-model", required=True, type=Path, help="Path to lenhart2015.osim.")
+    parser.add_argument("--static-c3d", required=True, type=Path, help="Path to static_3.c3d.")
+    parser.add_argument("--jump-c3d", required=True, type=Path, help="Path to jump_1.c3d.")
+    parser.add_argument(
+        "--subject-mass",
+        type=float,
+        default=75.0,
+        help="Participant mass in kg (update with AB05 mass from Scherpereel 2023 metadata if known).",
+    )
+    parser.add_argument(
+        "--landing-plates",
+        type=int,
+        nargs="+",
+        default=[4, 3],
+        help="Force plate numbers contacted during the forward jump landing (default: 4 3).",
+    )
+    parser.add_argument(
+        "--rot-x",
+        type=float,
+        default=-90.0,
+        help="Lab-to-OpenSim X rotation in degrees (default -90 maps Vicon Z-up -> OpenSim Y-up).",
+    )
+    parser.add_argument(
+        "--rot-y",
+        type=float,
+        default=0.0,
+        help="Optional additional rotation about OpenSim Y (vertical) in degrees.",
+    )
+    parser.add_argument("--marker-cutoff", type=float, default=6.0, help="Marker low-pass cutoff (Hz).")
+    parser.add_argument("--grf-cutoff", type=float, default=20.0, help="GRF low-pass cutoff (Hz).")
+    parser.add_argument("--grf-threshold", type=float, default=20.0, help="Vertical GRF contact threshold (N).")
+    parser.add_argument("--skip-scale-ik", action="store_true", help="Only export .trc, .mot, and ExternalLoads XML.")
+    parser.add_argument("--output-dir", required=True, type=Path, help="Output directory for processed files.")
+    return parser.parse_args()
+
+
+def main() -> None:
+    import opensim as osim
+
+    args = parse_args()
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    rot = _rotation_matrix_y(args.rot_y) @ _rotation_matrix_x(args.rot_x)
+
+    c3d = osim.C3DFileAdapter()
+
+    # 1. Process static_3.c3d
+    print(f"Reading static C3D: {args.static_c3d}")
+    static_tables = c3d.read(str(args.static_c3d.resolve()))
+    s_times, s_markers_raw = _table_vec3_to_dict(c3d.getMarkersTable(static_tables))
+    s_fs = 1.0 / float(np.median(np.diff(s_times))) if len(s_times) > 1 else 200.0
+    s_markers, s_scale = _apply_rotation_and_units(s_markers_raw, rot)
+    s_markers = _fix_swapped_torso_markers(s_markers, "static_3")
+    for k in s_markers:
+        s_markers[k] = _butter_lowpass_zero_lag(s_markers[k], args.marker_cutoff, s_fs, order=5)
+
+    # Sanity-check vertical height from C7 to RCAL
+    if "C7" in s_markers and "RCAL" in s_markers:
+        h_est = float(np.nanmedian(s_markers["C7"][:, 1] - s_markers["RCAL"][:, 1]))
+        print(f"Static vertical C7-to-RCAL height = {h_est:.3f} m (unit_scale={s_scale:g})")
+
+    static_trc = args.output_dir / "static_3_fixed.trc"
+    _write_trc(static_trc, s_times, s_markers, s_fs)
+    print(f"Wrote static TRC to {static_trc}")
+
+    # 2. Process jump_1.c3d
+    print(f"\nReading jump C3D: {args.jump_c3d}")
+    jump_tables = c3d.read(str(args.jump_c3d.resolve()))
+    j_times, j_markers_raw = _table_vec3_to_dict(c3d.getMarkersTable(jump_tables))
+    j_fs = 1.0 / float(np.median(np.diff(j_times))) if len(j_times) > 1 else 200.0
+    j_markers, _ = _apply_rotation_and_units(j_markers_raw, rot)
+    j_markers = _fix_swapped_torso_markers(j_markers, "jump_1")
+    for k in j_markers:
+        j_markers[k] = _butter_lowpass_zero_lag(j_markers[k], args.marker_cutoff, j_fs, order=5)
+
+    jump_trc = args.output_dir / "jump_1.trc"
+    _write_trc(jump_trc, j_times, j_markers, j_fs)
+    print(f"Wrote jump TRC to {jump_trc}")
+
+    forces_table = c3d.getForcesTable(jump_tables)
+    mot_path = args.output_dir / "jump_1_grf.mot"
+    ext_loads_xml = args.output_dir / "jump_1_external_loads.xml"
+    t0_land, t1_land, plate_map = _extract_and_write_grf(
+        forces_table=forces_table,
+        rot=rot,
+        landing_plates=args.landing_plates,
+        markers=j_markers,
+        marker_times=j_times,
+        mot_path=mot_path,
+        ext_loads_xml_path=ext_loads_xml,
+        grf_cutoff_hz=args.grf_cutoff,
+        grf_threshold_n=args.grf_threshold,
+    )
+
+    # Add a small 0.05 s pre-contact pad for IK, and record landing window
+    t0_ik = max(float(j_times[0]), t0_land - 0.05)
+    t1_ik = min(float(j_times[-1]), t1_land + 0.05)
+
+    summary: dict[str, Any] = {
+        "static_trc": str(static_trc),
+        "jump_trc": str(jump_trc),
+        "grf_mot": str(mot_path),
+        "external_loads_xml": str(ext_loads_xml),
+        "landing_plate_assignment": {str(k): v for k, v in plate_map.items()},
+        "landing_t0": t0_land,
+        "landing_t1": t1_land,
+        "recommended_moco_t0": t0_land,
+        "recommended_moco_t1": min(t1_land, t0_land + 0.35),
+    }
+
+    if not args.skip_scale_ik:
+        marker_model = args.output_dir / "lenhart2015_scherpereel_markers.osim"
+        scaled_model = args.output_dir / "lenhart2015_AB05_scaled.osim"
+        ik_sto = args.output_dir / "jump_1_ik.sto"
+
+        _add_scherpereel_markers_to_lenhart(args.base_model, marker_model)
+
+        # Use middle 0.5 s of static trial for scaling
+        s_mid = 0.5 * (float(s_times[0]) + float(s_times[-1]))
+        s_t0 = max(float(s_times[0]), s_mid - 0.25)
+        s_t1 = min(float(s_times[-1]), s_mid + 0.25)
+
+        _run_scale_tool(
+            marker_model_path=marker_model,
+            static_trc_path=static_trc,
+            static_t0=s_t0,
+            static_t1=s_t1,
+            subject_mass=args.subject_mass,
+            scaled_model_path=scaled_model,
+            scale_setup_xml=args.output_dir / "setup_scale_AB05.xml",
+        )
+
+        _run_ik_tool(
+            scaled_model_path=scaled_model,
+            jump_trc_path=jump_trc,
+            t0=t0_ik,
+            t1=t1_ik,
+            ik_output_sto=ik_sto,
+            ik_setup_xml=args.output_dir / "setup_ik_jump_1.xml",
+        )
+        summary["scaled_model"] = str(scaled_model)
+        summary["ik_sto"] = str(ik_sto)
+
+    summary_path = args.output_dir / "prep_summary.json"
+    summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(f"\n=== Preprocessing Complete ({summary_path}) ===")
+    print(f"Detected landing contact window: [{t0_land:.4f}, {t1_land:.4f}] s")
+    print(
+        f"Recommended Moco landing window: --t0 {summary['recommended_moco_t0']:.4f} "
+        f"--t1 {summary['recommended_moco_t1']:.4f}"
+    )
+
+
+if __name__ == "__main__":
+    main()
