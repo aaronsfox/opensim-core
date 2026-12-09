@@ -40,10 +40,14 @@ import argparse
 import json
 import math
 import struct
+import sys
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "studies"))
+from moco_jam_utils import simplify_upper_limb
 
 
 def _read_c3d_pure_python(
@@ -726,6 +730,20 @@ def _extract_and_write_grf(
       </ExternalForce>"""
         )
 
+    torso_scale_bodies = [
+        "torso",
+        "neckhead",
+    ]
+    if not simplify_upper:
+        torso_scale_bodies.extend([
+            "humerus_r", "ulna_r", "radius_r", "hand_r",
+            "humerus_l", "ulna_l", "radius_l", "hand_l",
+        ])
+    torso_body_scales = "\n".join(
+        f'                <BodyScale name="{b}"><axes>X Y Z</axes></BodyScale>'
+        for b in torso_scale_bodies
+    )
+
     xml_text = f"""<?xml version="1.0" encoding="UTF-8" ?>
 <OpenSimDocument Version="40000">
   <ExternalLoads name="jump_1_external_loads">
@@ -742,12 +760,19 @@ def _extract_and_write_grf(
     return t_touchdown, t_bout_end, win_start, win_end, plate_to_body
 
 
-def _add_scherpereel_markers_to_lenhart(base_model_path: Path, out_model_path: Path) -> None:
-    """Clone lenhart2015.osim and attach the 35 Scherpereel (2023) markers."""
+def _add_scherpereel_markers_to_lenhart(
+    base_model_path: Path,
+    out_model_path: Path,
+    simplify_upper: bool = True,
+) -> None:
+    """Clone lenhart2015.osim, optionally weld neckhead + lump arms into torso, and attach the 35 Scherpereel markers."""
     import opensim as osim
 
     model = osim.Model(str(base_model_path))
     model.finalizeConnections()
+
+    if simplify_upper:
+        simplify_upper_limb(model, lump_arms=True, weld_neckhead=True)
 
     # Reference locations from lenhart2015.osim (verified directly from XML)
     # Format: name -> (parent_body_path, (x, y, z), fixed_during_marker_placement)
@@ -822,19 +847,23 @@ def _run_scale_tool(
     subject_mass: float,
     scaled_model_path: Path,
     scale_setup_xml: Path,
+    simplify_upper: bool = True,
 ) -> None:
     """Generate ScaleTool XML and scale lenhart2015 to AB05."""
     import opensim as osim
 
-    # Lock secondary 6-DOF knee/PFJ & upper-limb coordinates during static pose fitting
+    # Lock secondary 6-DOF knee/PFJ (and upper-limb coords if kept) during static pose fitting
     locked_coords = [
         "knee_add_r", "knee_rot_r", "knee_tx_r", "knee_ty_r", "knee_tz_r",
         "pf_flex_r", "pf_rot_r", "pf_tilt_r", "pf_tx_r", "pf_ty_r", "pf_tz_r",
-        "neck_ext", "neck_latbend", "neck_rot",
-        "arm_add_r", "arm_flex_r", "arm_rot_r", "elbow_flex_r", "pro_sup_r", "wrist_flex_r",
-        "arm_add_l", "arm_flex_l", "arm_rot_l", "elbow_flex_l", "pro_sup_l", "wrist_flex_l",
         "mtp_angle_r", "mtp_angle_l",
     ]
+    if not simplify_upper:
+        locked_coords.extend([
+            "neck_ext", "neck_latbend", "neck_rot",
+            "arm_add_r", "arm_flex_r", "arm_rot_r", "elbow_flex_r", "pro_sup_r", "wrist_flex_r",
+            "arm_add_l", "arm_flex_l", "arm_rot_l", "elbow_flex_l", "pro_sup_l", "wrist_flex_l",
+        ])
     coord_tasks = "\n".join(
         f"""          <IKCoordinateTask name="{c}">
             <apply>true</apply>
@@ -864,6 +893,20 @@ def _run_scale_tool(
             <weight>{w}</weight>
           </IKMarkerTask>"""
         for m, w in anatomical_markers
+    )
+
+    torso_scale_bodies = [
+        "torso",
+        "neckhead",
+    ]
+    if not simplify_upper:
+        torso_scale_bodies.extend([
+            "humerus_r", "ulna_r", "radius_r", "hand_r",
+            "humerus_l", "ulna_l", "radius_l", "hand_l",
+        ])
+    torso_body_scales = "\n".join(
+        f'                <BodyScale name="{b}"><axes>X Y Z</axes></BodyScale>'
+        for b in torso_scale_bodies
     )
 
     xml_text = f"""<?xml version="1.0" encoding="UTF-8" ?>
@@ -906,16 +949,7 @@ def _run_scale_tool(
             </MarkerPairSet>
             <BodyScaleSet>
               <objects>
-                <BodyScale name="torso"><axes>X Y Z</axes></BodyScale>
-                <BodyScale name="neckhead"><axes>X Y Z</axes></BodyScale>
-                <BodyScale name="humerus_r"><axes>X Y Z</axes></BodyScale>
-                <BodyScale name="ulna_r"><axes>X Y Z</axes></BodyScale>
-                <BodyScale name="radius_r"><axes>X Y Z</axes></BodyScale>
-                <BodyScale name="hand_r"><axes>X Y Z</axes></BodyScale>
-                <BodyScale name="humerus_l"><axes>X Y Z</axes></BodyScale>
-                <BodyScale name="ulna_l"><axes>X Y Z</axes></BodyScale>
-                <BodyScale name="radius_l"><axes>X Y Z</axes></BodyScale>
-                <BodyScale name="hand_l"><axes>X Y Z</axes></BodyScale>
+{torso_body_scales}
               </objects>
             </BodyScaleSet>
           </Measurement>
@@ -1051,6 +1085,7 @@ def _run_ik_tool(
     t1: float,
     ik_output_sto: Path,
     ik_setup_xml: Path,
+    simplify_upper: bool = True,
 ) -> None:
     """Run InverseKinematicsTool on jump_1.trc with secondary knee/PFJ DOFs locked."""
     import opensim as osim
@@ -1058,11 +1093,14 @@ def _run_ik_tool(
     locked_coords = [
         "knee_add_r", "knee_rot_r", "knee_tx_r", "knee_ty_r", "knee_tz_r",
         "pf_flex_r", "pf_rot_r", "pf_tilt_r", "pf_tx_r", "pf_ty_r", "pf_tz_r",
-        "neck_ext", "neck_latbend", "neck_rot",
-        "arm_add_r", "arm_flex_r", "arm_rot_r", "elbow_flex_r", "pro_sup_r", "wrist_flex_r",
-        "arm_add_l", "arm_flex_l", "arm_rot_l", "elbow_flex_l", "pro_sup_l", "wrist_flex_l",
         "mtp_angle_r", "mtp_angle_l",
     ]
+    if not simplify_upper:
+        locked_coords.extend([
+            "neck_ext", "neck_latbend", "neck_rot",
+            "arm_add_r", "arm_flex_r", "arm_rot_r", "elbow_flex_r", "pro_sup_r", "wrist_flex_r",
+            "arm_add_l", "arm_flex_l", "arm_rot_l", "elbow_flex_l", "pro_sup_l", "wrist_flex_l",
+        ])
     coord_tasks = "\n".join(
         f"""        <IKCoordinateTask name="{c}">
           <apply>true</apply>
@@ -1097,6 +1135,20 @@ def _run_ik_tool(
     scaled_abs = str(scaled_model_path.resolve())
     trc_abs = str(jump_trc_path.resolve())
     ik_abs = str(ik_output_sto.resolve())
+
+    torso_scale_bodies = [
+        "torso",
+        "neckhead",
+    ]
+    if not simplify_upper:
+        torso_scale_bodies.extend([
+            "humerus_r", "ulna_r", "radius_r", "hand_r",
+            "humerus_l", "ulna_l", "radius_l", "hand_l",
+        ])
+    torso_body_scales = "\n".join(
+        f'                <BodyScale name="{b}"><axes>X Y Z</axes></BodyScale>'
+        for b in torso_scale_bodies
+    )
 
     xml_text = f"""<?xml version="1.0" encoding="UTF-8" ?>
 <OpenSimDocument Version="40000">
@@ -1183,6 +1235,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--marker-cutoff", type=float, default=6.0, help="Marker low-pass cutoff (Hz).")
     parser.add_argument("--grf-cutoff", type=float, default=20.0, help="GRF low-pass cutoff (Hz).")
     parser.add_argument("--grf-threshold", type=float, default=20.0, help="Vertical GRF contact threshold (N).")
+    parser.add_argument(
+        "--simplify-upper-limb",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Weld torso_neckhead and lump arm masses/inertias into torso while removing arm bodies/joints (default: True).",
+    )
     parser.add_argument("--skip-scale-ik", action="store_true", help="Only export .trc, .mot, and ExternalLoads XML.")
     parser.add_argument("--output-dir", required=True, type=Path, help="Output directory for processed files.")
     return parser.parse_args()
@@ -1273,7 +1331,9 @@ def main() -> None:
         scaled_model = args.output_dir / "lenhart2015_AB05_scaled.osim"
         ik_sto = args.output_dir / "jump_1_ik.sto"
 
-        _add_scherpereel_markers_to_lenhart(args.base_model, marker_model)
+        _add_scherpereel_markers_to_lenhart(
+            args.base_model, marker_model, simplify_upper=args.simplify_upper_limb
+        )
 
         # Use middle 0.5 s of static trial for scaling
         s_mid = 0.5 * (float(s_times[0]) + float(s_times[-1]))
@@ -1288,6 +1348,7 @@ def main() -> None:
             subject_mass=args.subject_mass,
             scaled_model_path=scaled_model,
             scale_setup_xml=args.output_dir / "setup_scale_AB05.xml",
+            simplify_upper=args.simplify_upper_limb,
         )
 
         _run_ik_tool(
@@ -1297,6 +1358,7 @@ def main() -> None:
             t1=float(j_times_crop[-1]),
             ik_output_sto=ik_sto,
             ik_setup_xml=args.output_dir / "setup_ik_jump_1.xml",
+            simplify_upper=args.simplify_upper_limb,
         )
         summary["scaled_model"] = str(scaled_model)
         summary["ik_sto"] = str(ik_sto)

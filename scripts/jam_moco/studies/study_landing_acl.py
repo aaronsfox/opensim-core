@@ -195,8 +195,10 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--lock-upper-limb",
+        "--simplify-upper-limb",
+        dest="lock_upper_limb",
         action="store_true",
-        help="Lock neck/arm/elbow/wrist coordinates (recommended for lower-limb-only marker sets like Scherpereel 2023).",
+        help="Weld torso_neckhead and lump arm mass/inertia into torso, removing arm bodies & joints (recommended for Scherpereel 2023).",
     )
     parser.add_argument(
         "--external-loads",
