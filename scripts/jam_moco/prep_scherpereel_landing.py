@@ -39,10 +39,301 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import struct
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+
+def _read_c3d_pure_python(
+    c3d_path: Path,
+) -> tuple[np.ndarray, dict[str, np.ndarray], np.ndarray | None, dict[str, np.ndarray] | None]:
+    """Zero-dependency pure-Python C3D reader (Intel little-endian, Type 2/4 force plates).
+
+    Used automatically when OpenSim was built without ezc3d (`OPENSIM_C3D_PARSER=none`).
+    Returns:
+      marker_times: (N_m,) seconds
+      markers: {label: (N_m, 3) ndarray in native C3D units (usually mm)}
+      force_times: (N_f,) seconds or None
+      forces: {'f1': (N_f, 3), 'p1': (N_f, 3), 'm1': (N_f, 3), ...} in lab frame (N, mm, N*mm) or None
+    """
+    raw = c3d_path.read_bytes()
+    if len(raw) < 1024 or raw[1] != 0x50:
+        raise ValueError(f"Not a valid C3D file: {c3d_path}")
+
+    param_block = raw[0]
+    n_points, n_analog_per_frame, first_frame, last_frame = struct.unpack_from("<4H", raw, 2)
+    scale_factor = struct.unpack_from("<f", raw, 12)[0]
+    data_start_block, analog_per_3d = struct.unpack_from("<2H", raw, 16)
+    point_rate = struct.unpack_from("<f", raw, 20)[0]
+
+    # Parse parameter section
+    p_off = (param_block - 1) * 512
+    proc_type = raw[p_off + 3]
+    if proc_type != 84:
+        raise NotImplementedError(
+            f"Unsupported C3D processor type {proc_type} (only Intel little-endian=84 supported)."
+        )
+
+    groups: dict[int, str] = {}
+    params: dict[tuple[str, str], Any] = {}
+    raw_params: list[tuple[int, str, Any]] = []
+
+    pos = p_off + 4
+    while pos + 2 < len(raw):
+        name_len_signed = struct.unpack_from("<b", raw, pos)[0]
+        gid = struct.unpack_from("<b", raw, pos + 1)[0]
+        pos += 2
+        if name_len_signed == 0:
+            break
+        nlen = abs(name_len_signed)
+        name = raw[pos : pos + nlen].decode("ascii", errors="ignore").strip().upper()
+        pos += nlen
+        next_rel = struct.unpack_from("<h", raw, pos)[0]
+        next_pos = pos + next_rel if next_rel > 0 else len(raw)
+        rec_pos = pos + 2
+
+        if gid < 0:
+            groups[-gid] = name
+        elif gid > 0:
+            dtype = struct.unpack_from("<b", raw, rec_pos)[0]
+            ndims = raw[rec_pos + 1]
+            dims = list(raw[rec_pos + 2 : rec_pos + 2 + ndims])
+            data_pos = rec_pos + 2 + ndims
+            count = 1
+            for d in dims:
+                count *= d
+
+            val: Any
+            if dtype == -1:
+                buf = raw[data_pos : data_pos + count]
+                if ndims == 0:
+                    val = buf.decode("ascii", errors="ignore").strip()
+                elif ndims == 1:
+                    val = buf.decode("ascii", errors="ignore").strip()
+                elif ndims == 2:
+                    strlen, nstr = dims[0], dims[1]
+                    val = [
+                        buf[i * strlen : (i + 1) * strlen].decode("ascii", errors="ignore").strip()
+                        for i in range(nstr)
+                    ]
+                else:
+                    val = buf
+            elif dtype == 1:
+                arr = np.frombuffer(raw, dtype="<i1", count=count, offset=data_pos)
+                val = arr.reshape(dims, order="F") if ndims > 0 else int(arr[0])
+            elif dtype == 2:
+                arr = np.frombuffer(raw, dtype="<i2", count=count, offset=data_pos)
+                val = arr.reshape(dims, order="F") if ndims > 0 else int(arr[0])
+            elif dtype == 4:
+                arr = np.frombuffer(raw, dtype="<f4", count=count, offset=data_pos)
+                val = arr.reshape(dims, order="F") if ndims > 0 else float(arr[0])
+            else:
+                val = None
+            raw_params.append((gid, name, val))
+
+        if next_rel <= 0:
+            break
+        pos = next_pos
+
+    for gid, pname, val in raw_params:
+        gname = groups.get(gid, str(gid))
+        params[(gname, pname)] = val
+
+    def _pget(g: str, k: str, default: Any = None) -> Any:
+        return params.get((g, k), default)
+
+    # Resolve header overrides from parameters (handles >32767 frames & >255 blocks)
+    n_points = int(_pget("POINT", "USED", n_points))
+    n_frames_param = _pget("POINT", "LONG_FRAMES", _pget("POINT", "FRAMES", None))
+    if n_frames_param is not None:
+        n_frames = int(n_frames_param) & 0xFFFF if isinstance(n_frames_param, int) and n_frames_param < 0 else int(n_frames_param)
+    else:
+        n_frames = max(0, last_frame - first_frame + 1)
+
+    p_data_start = _pget("POINT", "DATA_START", data_start_block)
+    if isinstance(p_data_start, int) and p_data_start < 0:
+        p_data_start = p_data_start & 0xFFFF
+    data_start_block = int(p_data_start)
+    point_rate = float(_pget("POINT", "RATE", point_rate))
+    scale_factor = float(_pget("POINT", "SCALE", scale_factor))
+    labels = list(_pget("POINT", "LABELS", [f"M{i+1}" for i in range(n_points)]))
+    if len(labels) < n_points:
+        labels.extend(f"M{i+1}" for i in range(len(labels), n_points))
+
+    n_analog_ch = int(_pget("ANALOG", "USED", 0))
+    analog_rate = float(_pget("ANALOG", "RATE", point_rate * max(1, analog_per_3d)))
+    samples_per_frame = int(round(analog_rate / point_rate)) if (n_analog_ch > 0 and point_rate > 0) else 0
+    n_analog_per_frame = n_analog_ch * samples_per_frame
+
+    # Read binary point + analog data block
+    d_off = (data_start_block - 1) * 512
+    is_float = scale_factor < 0.0
+    if is_float:
+        frame_floats = n_points * 4 + n_analog_per_frame
+        avail_frames = (len(raw) - d_off) // (frame_floats * 4)
+        n_frames = min(n_frames, avail_frames)
+        block = np.frombuffer(raw, dtype="<f4", count=n_frames * frame_floats, offset=d_off)
+        block = block.reshape((n_frames, frame_floats))
+        pts_raw = block[:, : n_points * 4].reshape((n_frames, n_points, 4))
+        pts_xyz = pts_raw[:, :, :3].astype(np.float64)
+        invalid = pts_raw[:, :, 3] < 0.0
+        pts_xyz[invalid] = np.nan
+        analog_raw = (
+            block[:, n_points * 4 :].reshape((n_frames, samples_per_frame, n_analog_ch)).astype(np.float64)
+            if n_analog_per_frame > 0
+            else None
+        )
+    else:
+        frame_ints = n_points * 4 + n_analog_per_frame
+        avail_frames = (len(raw) - d_off) // (frame_ints * 2)
+        n_frames = min(n_frames, avail_frames)
+        block = np.frombuffer(raw, dtype="<i2", count=n_frames * frame_ints, offset=d_off)
+        block = block.reshape((n_frames, frame_ints))
+        pts_raw = block[:, : n_points * 4].reshape((n_frames, n_points, 4))
+        pts_xyz = pts_raw[:, :, :3].astype(np.float64) * abs(scale_factor)
+        invalid = pts_raw[:, :, 3] < 0
+        pts_xyz[invalid] = np.nan
+        analog_raw = (
+            block[:, n_points * 4 :].reshape((n_frames, samples_per_frame, n_analog_ch)).astype(np.float64)
+            if n_analog_per_frame > 0
+            else None
+        )
+
+    marker_times = np.arange(n_frames, dtype=np.float64) / point_rate
+    markers: dict[str, np.ndarray] = {}
+    for i in range(n_points):
+        lbl = labels[i].strip() or f"M{i+1}"
+        markers[lbl] = pts_xyz[:, i, :]
+
+    # Calibrate analog & compute force plate forces/COP/free-moment if present
+    fp_used = int(_pget("FORCE_PLATFORM", "USED", 0))
+    if fp_used <= 0 or analog_raw is None:
+        return marker_times, markers, None, None
+
+    analog = analog_raw.reshape((n_frames * samples_per_frame, n_analog_ch))
+    gen_scale = float(_pget("ANALOG", "GEN_SCALE", 1.0))
+    a_scales = np.asarray(_pget("ANALOG", "SCALE", np.ones(n_analog_ch)), dtype=np.float64).ravel()
+    a_offsets = np.asarray(_pget("ANALOG", "OFFSET", np.zeros(n_analog_ch)), dtype=np.float64).ravel()
+    a_units = _pget("ANALOG", "UNITS", [])
+    if isinstance(a_units, str):
+        a_units = [a_units]
+
+    for ch in range(n_analog_ch):
+        sc = a_scales[ch] if ch < len(a_scales) else 1.0
+        of = a_offsets[ch] if ch < len(a_offsets) else 0.0
+        analog[:, ch] = (analog[:, ch] - of) * sc * gen_scale
+
+    fp_types = np.asarray(_pget("FORCE_PLATFORM", "TYPE", [2] * fp_used), dtype=int).ravel()
+    fp_channels = np.asarray(_pget("FORCE_PLATFORM", "CHANNEL"), dtype=int)
+    fp_corners = np.asarray(_pget("FORCE_PLATFORM", "CORNERS"), dtype=np.float64)
+    fp_origins = np.asarray(_pget("FORCE_PLATFORM", "ORIGIN"), dtype=np.float64)
+    fp_cal = _pget("FORCE_PLATFORM", "CAL_MATRIX", None)
+
+    force_times = np.arange(analog.shape[0], dtype=np.float64) / analog_rate
+    forces_out: dict[str, np.ndarray] = {}
+
+    for p in range(fp_used):
+        ptype = int(fp_types[p]) if p < len(fp_types) else 2
+        if ptype not in (2, 4):
+            continue
+        chs = fp_channels[:6, p] - 1  # 1-based -> 0-based
+        ch_data = analog[:, chs].copy()  # (N_f, 6)
+        if ptype == 4 and fp_cal is not None:
+            cal_arr = np.asarray(fp_cal, dtype=np.float64)
+            cal_mat = cal_arr[:6, :6, p] if cal_arr.ndim == 3 else cal_arr[:6, :6]
+            ch_data = ch_data @ cal_mat.T
+
+        f_local = ch_data[:, :3]  # Fx, Fy, Fz in plate frame (N)
+        m_local = ch_data[:, 3:6]  # Mx, My, Mz in plate frame (N*mm or N*m)
+
+        # Check moment units (Nmm vs Nm); normalize m_local to N*mm to match mm corners/origin
+        m_unit = str(a_units[chs[3]]).lower() if chs[3] < len(a_units) else "nmm"
+        if "mm" not in m_unit:
+            m_local = m_local * 1000.0
+
+        # Plate local axes in lab frame from 4 corners: corners shape (3, 4, P)
+        c = fp_corners[:, :, p]  # (3, 4)
+        center = np.mean(c, axis=1)  # (3,) mm
+        # Standard C3D corner numbering: 0=(+x,+y), 1=(-x,+y), 2=(-x,-y), 3=(+x,-y)
+        x_ax = (c[:, 0] - c[:, 1]) + (c[:, 3] - c[:, 2])
+        x_ax /= np.linalg.norm(x_ax) + 1e-12
+        y_ax = (c[:, 0] - c[:, 3]) + (c[:, 1] - c[:, 2])
+        y_ax /= np.linalg.norm(y_ax) + 1e-12
+        z_ax = np.cross(x_ax, y_ax)
+        z_ax /= np.linalg.norm(z_ax) + 1e-12
+        # Re-orthogonalize y_ax
+        y_ax = np.cross(z_ax, x_ax)
+        R_lab_plate = np.column_stack([x_ax, y_ax, z_ax])
+
+        origin = fp_origins[:, p]  # (3,) mm in plate local frame
+
+        # Moment about plate surface center (0, 0, 0 in surface frame; electrical origin at `origin`)
+        # M_surface = M_origin + origin x F_local
+        m_surf = m_local + np.cross(origin[None, :], f_local)
+
+        # COP on top surface (z = 0 in plate local frame):
+        # Mx_surf = y_cop * Fz  =>  y_cop = Mx_surf / Fz
+        # My_surf = -x_cop * Fz =>  x_cop = -My_surf / Fz
+        fz = f_local[:, 2]
+        valid_fz = np.abs(fz) > 10.0
+        cop_local = np.zeros_like(f_local)
+        cop_local[valid_fz, 0] = -m_surf[valid_fz, 1] / fz[valid_fz]
+        cop_local[valid_fz, 1] = m_surf[valid_fz, 0] / fz[valid_fz]
+
+        # Free vertical moment about COP: Tz_free = Mz_surf - (x_cop * Fy - y_cop * Fx)
+        tz_free = np.zeros_like(fz)
+        tz_free[valid_fz] = m_surf[valid_fz, 2] - (
+            cop_local[valid_fz, 0] * f_local[valid_fz, 1]
+            - cop_local[valid_fz, 1] * f_local[valid_fz, 0]
+        )
+        m_free_local = np.zeros_like(f_local)
+        m_free_local[:, 2] = tz_free
+
+        # Transform to lab frame; negate action -> ground reaction force on foot
+        f_lab = -(f_local @ R_lab_plate.T)
+        p_lab = center[None, :] + (cop_local @ R_lab_plate.T)
+        m_lab = -(m_free_local @ R_lab_plate.T)
+
+        # Sanity-check vertical GRF sign (in Vicon Z-up lab frame, GRF on foot should be +Z)
+        active = np.abs(f_lab[:, 2]) > 50.0
+        if np.any(active) and float(np.median(f_lab[active, 2])) < 0.0:
+            f_lab = -f_lab
+            m_lab = -m_lab
+
+        pid = p + 1
+        forces_out[f"f{pid}"] = f_lab
+        forces_out[f"p{pid}"] = p_lab
+        forces_out[f"m{pid}"] = m_lab
+
+    return marker_times, markers, force_times, forces_out
+
+
+def _load_c3d_markers_and_forces(
+    c3d_path: Path, need_forces: bool = False
+) -> tuple[np.ndarray, dict[str, np.ndarray], np.ndarray | None, dict[str, np.ndarray] | None]:
+    """Load markers (and optionally force plates) from a C3D file.
+
+    Uses `opensim.C3DFileAdapter` if compiled with ezc3d, otherwise automatically
+    falls back to the built-in pure-Python C3D reader.
+    """
+    import opensim as osim
+
+    if hasattr(osim, "C3DFileAdapter"):
+        c3d = osim.C3DFileAdapter()
+        tables = c3d.read(str(c3d_path.resolve()))
+        m_times, m_dict = _table_vec3_to_dict(c3d.getMarkersTable(tables))
+        if need_forces:
+            f_times, f_dict = _table_vec3_to_dict(c3d.getForcesTable(tables))
+            return m_times, m_dict, f_times, f_dict
+        return m_times, m_dict, None, None
+
+    print(
+        "Note: opensim.C3DFileAdapter not compiled in container; "
+        "using built-in pure-Python C3D reader."
+    )
+    return _read_c3d_pure_python(c3d_path)
 
 
 def _butter_lowpass_zero_lag(
@@ -254,7 +545,8 @@ def _crop_markers(
 
 
 def _extract_and_write_grf(
-    forces_table,
+    f_times: np.ndarray,
+    f_dict: dict[str, np.ndarray],
     rot: np.ndarray,
     landing_plates: list[int],
     markers: dict[str, np.ndarray],
@@ -270,7 +562,6 @@ def _extract_and_write_grf(
     crop_t1: float | None = None,
 ) -> tuple[float, float, float, float, dict[int, str]]:
     """Filter full force-plate trial, detect landing bouts, crop to one landing, and write .mot + ExternalLoads XML."""
-    f_times, f_dict = _table_vec3_to_dict(forces_table)
     fs_grf = 1.0 / float(np.median(np.diff(f_times))) if len(f_times) > 1 else 1000.0
 
     # Identify available force plate numbers from C3DFileAdapter labels (f1, p1, m1, ...)
@@ -896,12 +1187,11 @@ def main() -> None:
     args.output_dir.mkdir(parents=True, exist_ok=True)
     rot = _rotation_matrix_y(args.rot_y) @ _rotation_matrix_x(args.rot_x)
 
-    c3d = osim.C3DFileAdapter()
-
     # 1. Process static_3.c3d
     print(f"Reading static C3D: {args.static_c3d}")
-    static_tables = c3d.read(str(args.static_c3d.resolve()))
-    s_times, s_markers_raw = _table_vec3_to_dict(c3d.getMarkersTable(static_tables))
+    s_times, s_markers_raw, _, _ = _load_c3d_markers_and_forces(
+        args.static_c3d, need_forces=False
+    )
     s_fs = 1.0 / float(np.median(np.diff(s_times))) if len(s_times) > 1 else 200.0
     s_markers, s_scale = _apply_rotation_and_units(s_markers_raw, rot)
     s_markers = _fix_swapped_torso_markers(s_markers, "static_3")
@@ -919,19 +1209,22 @@ def main() -> None:
 
     # 2. Process jump_1.c3d
     print(f"\nReading jump C3D: {args.jump_c3d}")
-    jump_tables = c3d.read(str(args.jump_c3d.resolve()))
-    j_times, j_markers_raw = _table_vec3_to_dict(c3d.getMarkersTable(jump_tables))
+    j_times, j_markers_raw, f_times, f_dict = _load_c3d_markers_and_forces(
+        args.jump_c3d, need_forces=True
+    )
+    if f_times is None or f_dict is None:
+        raise RuntimeError(f"No force plate data found in {args.jump_c3d}")
     j_fs = 1.0 / float(np.median(np.diff(j_times))) if len(j_times) > 1 else 200.0
     j_markers, _ = _apply_rotation_and_units(j_markers_raw, rot)
     j_markers = _fix_swapped_torso_markers(j_markers, "jump_1")
     for k in j_markers:
         j_markers[k] = _butter_lowpass_zero_lag(j_markers[k], args.marker_cutoff, j_fs, order=5)
 
-    forces_table = c3d.getForcesTable(jump_tables)
     mot_path = args.output_dir / "jump_1_grf.mot"
     ext_loads_xml = args.output_dir / "jump_1_external_loads.xml"
     t_touchdown, t_bout_end, win_start, win_end, plate_map = _extract_and_write_grf(
-        forces_table=forces_table,
+        f_times=f_times,
+        f_dict=f_dict,
         rot=rot,
         landing_plates=args.landing_plates,
         markers=j_markers,
