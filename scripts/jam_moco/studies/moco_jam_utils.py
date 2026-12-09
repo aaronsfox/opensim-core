@@ -650,7 +650,7 @@ def configure_moco_casadi_solver(
     solver = study.initCasADiSolver()
     solver.set_num_mesh_intervals(num_mesh_intervals)
     solver.set_transcription_scheme("hermite-simpson")
-    solver.set_dynamics_mode("implicit")
+    solver.set_multibody_dynamics_mode("implicit")
     solver.set_minimize_implicit_multibody_accelerations(True)
     solver.set_implicit_multibody_accelerations_weight(1e-3)
     solver.set_optim_finite_difference_scheme(fd_scheme)
