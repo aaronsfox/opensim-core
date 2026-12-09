@@ -11,35 +11,50 @@
 set -euo pipefail
 mkdir -p logs
 
-SIF_IMAGE="/path/to/opensim_jam_moco.sif"
-MODEL_FILE="/work/models/knee_6dof_jam.osim"
-CONTACT_FORCE="/forceset/tf_contact"
-BOUNDS_JSON="/work/models/tfj_bounds.json"
-OUT_DIR="/work/surrogates"
+# Select joint: "tfj" (tibiofemoral) or "pfj" (patellofemoral)
+JOINT="${JOINT:-tfj}"
+SIF_IMAGE="${SIF_IMAGE:-${PWD}/opensim_jam_moco.sif}"
+MODEL_FILE="${MODEL_FILE:-/work/data/scherpereel_ab05/lenhart2015_AB05_scaled.osim}"
+OUT_DIR="${OUT_DIR:-/work/surrogates}"
+NUM_SAMPLES="${NUM_SAMPLES:-20000}"
 
-# Example 6-DOF tibiofemoral coordinates (update to match your .osim model)
-COORDS=(knee_tx knee_ty knee_tz knee_adduction knee_rotation knee_flexion)
+if [[ "${JOINT}" == "tfj" ]]; then
+    CONTACT_FORCE="/forceset/tf_contact"
+    BOUNDS_JSON="/work/scripts/jam_moco/configs/lenhart2015_tfj_bounds.json"
+    COORDS=(knee_tx_r knee_ty_r knee_tz_r knee_add_r knee_rot_r knee_flex_r)
+    SAMPLES_OUT="${OUT_DIR}/tfj_samples.npz"
+    SURROGATE_OUT="${OUT_DIR}/tfj_surrogate.json"
+elif [[ "${JOINT}" == "pfj" ]]; then
+    CONTACT_FORCE="/forceset/pf_contact"
+    BOUNDS_JSON="/work/scripts/jam_moco/configs/lenhart2015_pfj_bounds.json"
+    COORDS=(pf_tx_r pf_ty_r pf_tz_r pf_flex_r pf_rot_r pf_tilt_r)
+    SAMPLES_OUT="${OUT_DIR}/pfj_samples.npz"
+    SURROGATE_OUT="${OUT_DIR}/pfj_surrogate.json"
+else
+    echo "Unknown JOINT='${JOINT}'. Expected 'tfj' or 'pfj'." >&2
+    exit 1
+fi
 
 export OPENBLAS_NUM_THREADS=1
 export OMP_NUM_THREADS=1
 
 mkdir -p "${PWD}/surrogates"
 
-echo "=== Stage 1: Parallel 6-DOF sampling with Smith2018ArticularContactForce ==="
+echo "=== Stage 1 (${JOINT}): Parallel 6-DOF sampling with Smith2018ArticularContactForce ==="
 apptainer exec --bind "${PWD}:/work" "${SIF_IMAGE}" \
     python3 /work/scripts/jam_moco/sample_articular_contact.py \
         --model "${MODEL_FILE}" \
         --contact-force "${CONTACT_FORCE}" \
         --coords "${COORDS[@]}" \
         --bounds-json "${BOUNDS_JSON}" \
-        --num-samples 20000 \
+        --num-samples "${NUM_SAMPLES}" \
         --workers "${SLURM_CPUS_PER_TASK}" \
-        --output "${OUT_DIR}/tfj_samples.npz"
+        --output "${SAMPLES_OUT}"
 
-echo "=== Stage 2: Train C-infinity tanh-MLP surrogate & export JSON ==="
+echo "=== Stage 2 (${JOINT}): Train C-infinity tanh-MLP surrogate & export JSON ==="
 apptainer exec --bind "${PWD}:/work" "${SIF_IMAGE}" \
     python3 /work/scripts/jam_moco/train_surrogate_contact.py \
-        --datasets "${OUT_DIR}/tfj_samples.npz" \
+        --datasets "${SAMPLES_OUT}" \
         --hidden-dims 48 48 \
         --epochs 1500 \
-        --output "${OUT_DIR}/tfj_surrogate.json"
+        --output "${SURROGATE_OUT}"
