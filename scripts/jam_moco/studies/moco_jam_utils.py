@@ -510,10 +510,10 @@ def convert_jam_model_to_smooth_moco(
             joints_to_weld.append(jpath)
 
     if joints_to_weld:
-        weld_op = osim.ModOpReplaceJointsWithWelds()
+        weld_vec = osim.StdVectorString()
         for jp in joints_to_weld:
-            weld_op.append_joint_paths(jp)
-        processor.append(weld_op)
+            weld_vec.append(jp)
+        processor.append(osim.ModOpReplaceJointsWithWelds(weld_vec))
         print(f"Replacing joint(s) with WeldJoints for MocoCasADiSolver: {', '.join(joints_to_weld)}")
 
     if actuation_mode == "torque":
