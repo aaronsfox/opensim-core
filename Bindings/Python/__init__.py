@@ -54,6 +54,7 @@ from .actuators import *
 from .analyses import *
 from .tools import *
 from .examplecomponents import *
+from .jam import *
 from .moco import *
 from . import report
 

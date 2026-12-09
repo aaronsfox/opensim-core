@@ -1,0 +1,71 @@
+Bootstrap: docker
+From: ubuntu:22.04
+
+%labels
+    Author aaronsfox
+    Version 4.6-jam-moco
+    Description Headless OpenSim 4.6 fork (jam-moco-4.6) with OpenSim/Jam smooth ligament & articular contact models + Moco (CasADi/IPOPT) for Linux HPC
+
+%environment
+    export OPENSIM_HOME=/opt/opensim-core
+    export PATH="${OPENSIM_HOME}/bin:${PATH}"
+    export LD_LIBRARY_PATH="${OPENSIM_HOME}/lib:${OPENSIM_HOME}/sdk/Simbody/lib:${LD_LIBRARY_PATH}"
+    export PYTHONPATH="${OPENSIM_HOME}/sdk/Python:${PYTHONPATH}"
+    export OPENBLAS_NUM_THREADS=1
+    export OMP_NUM_THREADS=1
+
+%post
+    set -euo pipefail
+    export DEBIAN_FRONTEND=noninteractive
+
+    apt-get update && apt-get install -y --no-install-recommends \
+        build-essential cmake ninja-build git wget curl unzip patch file ca-certificates \
+        gfortran pkg-config swig \
+        libopenblas-dev liblapack-dev \
+        python3 python3-dev python3-pip python3-numpy python3-scipy \
+        && rm -rf /var/lib/apt/lists/*
+
+    mkdir -p /opt/build && cd /opt/build
+
+    # 1. Clone the jam-moco-4.6 branch of your opensim-core fork
+    git clone --depth 1 --branch jam-moco-4.6 https://github.com/aaronsfox/opensim-core.git
+
+    # 2. Build OpenSim 4.6 dependencies (Simbody, CasADi, IPOPT, Catch2, spdlog)
+    # Note: Use Unix Makefiles (not Ninja) here because metis/mumps/ipopt invoke
+    # ${CMAKE_MAKE_PROGRAM} with GNU Make targets.
+    mkdir -p /opt/build/deps-build && cd /opt/build/deps-build
+    cmake /opt/build/opensim-core/dependencies \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/opt/opensim-deps \
+        -DSUPERBUILD_simbody=ON \
+        -DSIMBODY_EXTRA_CMAKE_ARGS="-DSIMBODY_BUILD_VISUALIZER:BOOL=OFF" \
+        -DSUPERBUILD_casadi=ON \
+        -DSUPERBUILD_spdlog=ON \
+        -DSUPERBUILD_catch2=ON \
+        -DSUPERBUILD_ezc3d=ON \
+        -DOPENSIM_WITH_CASADI=ON
+    make -j"$(nproc)"
+
+    # 3. Build headless opensim-core 4.6 + OpenSim/Jam + Python SWIG bindings
+    mkdir -p /opt/build/opensim-build && cd /opt/build/opensim-build
+    cmake /opt/build/opensim-core \
+        -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/opt/opensim-core \
+        -DOPENSIM_DEPENDENCIES_DIR=/opt/opensim-deps \
+        -DOPENSIM_WITH_CASADI=ON \
+        -DOPENSIM_WITH_TROPTER=OFF \
+        -DBUILD_PYTHON_WRAPPING=ON \
+        -DBUILD_JAVA_WRAPPING=OFF \
+        -DBUILD_TESTING=ON \
+        -DOPENSIM_PYTHON_STANDALONE=OFF
+    ninja -j"$(nproc)" install
+
+    # Run the OpenSim/Jam C++ unit tests during container build
+    ctest -R testSmoothJamForces --output-on-failure
+
+    # Cleanup build tree to keep image compact
+    rm -rf /opt/build
+
+%test
+    python3 -c "import opensim as osim; print('OpenSim:', osim.GetVersion()); lig = osim.SmoothBlankevoort1991Ligament('acl', 5000.0, 0.03); c = osim.SmoothSurrogateArticularContactForce(); m = osim.Smith2018ContactMesh(); ac = osim.Smith2018ArticularContactForce(); print('Jam OK:', lig.getName(), c.getConcreteClassName(), m.getConcreteClassName(), ac.getConcreteClassName())"

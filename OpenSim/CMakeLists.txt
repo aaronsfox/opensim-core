@@ -1,6 +1,7 @@
 
 add_subdirectory(Common)
 add_subdirectory(Simulation)
+add_subdirectory(Jam)
 add_subdirectory(Actuators)
 add_subdirectory(Analyses)
 add_subdirectory(ExampleComponents)

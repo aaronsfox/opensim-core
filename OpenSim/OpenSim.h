@@ -25,6 +25,7 @@
 
 #include "Common/osimCommon.h"
 #include "Simulation/osimSimulation.h"
+#include "Jam/osimJam.h"
 
 #include "Actuators/osimActuators.h"
 #include "Analyses/osimAnalyses.h"
@@ -36,6 +37,7 @@ public:
     osimInstantiator() {
         RegisterTypes_osimCommon();
         RegisterTypes_osimSimulation();
+        RegisterTypes_osimJam();
         RegisterTypes_osimActuators();
         RegisterTypes_osimAnalyses();
         RegisterTypes_osimTools();
