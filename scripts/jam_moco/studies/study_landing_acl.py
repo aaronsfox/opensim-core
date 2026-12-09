@@ -36,6 +36,7 @@ from pathlib import Path
 import numpy as np
 
 from moco_jam_utils import (
+    PASSIVE_KNEE_COORDS,
     configure_moco_casadi_solver,
     convert_jam_model_to_smooth_moco,
     extract_scalar_outputs,
@@ -80,12 +81,21 @@ def _build_landing_study(
     problem.setTimeBounds(t0, t1)
 
     # 1. Kinematics tracking goal (tight for baseline, relaxed for minimized)
+    # Zero out weights on passive 6-DOF knee/PFJ secondary coordinates (which IK held at 0)
+    # so cartilage contact and ligaments govern their natural equilibrium freely.
     if tracking_weight > 0.0:
         tracking = osim.MocoStateTrackingGoal("kinematics_tracking", tracking_weight)
         ref_proc = osim.TableProcessor(str(states_ref_path))
         ref_proc.append(osim.TabOpUseAbsoluteStateNames())
         tracking.setReference(ref_proc)
         tracking.setAllowUnusedReferences(True)
+        coord_set = model.getCoordinateSet()
+        for i in range(coord_set.getSize()):
+            c = coord_set.get(i)
+            if c.getName() in PASSIVE_KNEE_COORDS:
+                c_path = c.getAbsolutePathString()
+                tracking.setWeightForState(f"{c_path}/value", 0.0)
+                tracking.setWeightForState(f"{c_path}/speed", 0.0)
         problem.addGoal(tracking)
 
     # 2. Actuator / muscle effort goal (sum of squared controls)
@@ -111,6 +121,8 @@ def _build_landing_study(
         study,
         num_mesh_intervals=num_mesh_intervals,
         threads=threads,
+        convergence_tol=1e-2,
+        constraint_tol=1e-3,
         max_iterations=max_iterations,
     )
 
@@ -248,7 +260,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--effort-weight", type=float, default=0.1, help="Muscle effort goal weight.")
     parser.add_argument("--knee-flex-coord", default="knee_flex_r", help="Knee flexion coordinate name for reporting.")
-    parser.add_argument("--mesh-intervals", type=int, default=50, help="Number of collocation mesh intervals.")
+    parser.add_argument("--mesh-intervals", type=int, default=25, help="Number of collocation mesh intervals.")
     parser.add_argument("--threads", type=int, default=8, help="Parallel threads for MocoCasADiSolver.")
     parser.add_argument("--max-iterations", type=int, default=2000, help="IPOPT max iterations.")
     parser.add_argument(

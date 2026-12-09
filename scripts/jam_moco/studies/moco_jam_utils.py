@@ -328,9 +328,11 @@ def _add_coordinate_actuator(
     coord_name: str,
     optimal_force: float,
     name_prefix: str = "act",
-    min_control: float = -1.0,
-    max_control: float = 1.0,
+    min_control: float = -10.0,
+    max_control: float = 10.0,
 ) -> None:
+    """Add a CoordinateActuator with wide control bounds so optimal_force scales effort
+    cost without creating artificial hard-bound infeasibility during high-GRF impact."""
     import opensim as osim
 
     act = osim.CoordinateActuator(coord_name)
