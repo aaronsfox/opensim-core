@@ -106,6 +106,16 @@ def _init_worker(model_path: str, contact_force_path: str, coord_names: list[str
 
     osim.Logger.setLevelString("error")
     model = osim.Model(model_path)
+
+    # Disable all forces except the target contact force so realizeDynamics() does not
+    # waste time evaluating 80+ muscles, 76 ligaments, or unrelated contact meshes.
+    target_name = contact_force_path.rstrip("/").split("/")[-1]
+    force_set = model.updForceSet()
+    for i in range(force_set.getSize()):
+        f = force_set.get(i)
+        if f.getName() != target_name:
+            f.set_appliesForce(False)
+
     state = model.initSystem()
 
     force_comp = model.getComponent(contact_force_path)
@@ -124,18 +134,6 @@ def _init_worker(model_path: str, contact_force_path: str, coord_names: list[str
 
     coords = [model.getCoordinateSet().get(c) for c in coord_names]
 
-    # Pre-cache static casting mesh geometry as NumPy arrays for fast exact wrench calc
-    n_faces = casting_mesh.getNumFaces()
-    areas = np.array([casting_mesh.getTriangleAreas().get(i) for i in range(n_faces)], dtype=np.float64)
-    centers_c = np.array(
-        [[casting_mesh.getTriangleCenters().get(i).get(k) for k in range(3)] for i in range(n_faces)],
-        dtype=np.float64,
-    )
-    normals_c = np.array(
-        [[casting_mesh.getTriangleNormals().get(i).get(k) for k in range(3)] for i in range(n_faces)],
-        dtype=np.float64,
-    )
-
     _WORKER_STATE.clear()
     _WORKER_STATE.update(
         {
@@ -145,9 +143,6 @@ def _init_worker(model_path: str, contact_force_path: str, coord_names: list[str
             "target_frame": target_mesh.getMeshFrame(),
             "casting_frame": casting_mesh.getMeshFrame(),
             "coords": coords,
-            "areas": areas,
-            "centers_c": centers_c,
-            "normals_c": normals_c,
         }
     )
 
@@ -160,9 +155,6 @@ def _eval_batch(coord_batch: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.nda
     target_frame = _WORKER_STATE["target_frame"]
     casting_frame = _WORKER_STATE["casting_frame"]
     coords = _WORKER_STATE["coords"]
-    areas = _WORKER_STATE["areas"]
-    centers_c = _WORKER_STATE["centers_c"]
-    normals_c = _WORKER_STATE["normals_c"]
 
     n = coord_batch.shape[0]
     X = np.empty((n, 6), dtype=np.float64)
@@ -194,20 +186,16 @@ def _eval_batch(coord_batch: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.nda
         )
         p_TC = np.array([p.get(0), p.get(1), p.get(2)], dtype=np.float64)
 
-        # Extract per-triangle pressures on casting mesh
-        tri_p_vec = contact.getCastingTrianglePressure(state)
-        n_faces = tri_p_vec.size()
-        tri_p = np.fromiter((tri_p_vec.get(i) for i in range(n_faces)), dtype=np.float64, count=n_faces)
-        active = tri_p > 0.0
-
-        if np.any(active):
-            # Force on casting in casting frame: f_C = p * A * (-n_C)
-            # Equal-and-opposite force on target in target frame: f_T = -R_TC @ f_C = R_TC @ (p * A * n_C)
-            mag = tri_p[active] * areas[active]
-            f_T_tri = (normals_c[active] * mag[:, None]) @ R_TC.T
-            r_T_tri = centers_c[active] @ R_TC.T + p_TC[None, :]
-            F_T = f_T_tri.sum(axis=0)
-            M_T = np.cross(r_T_tri, f_T_tri).sum(axis=0)
+        # Use C++ aggregated casting wrench (expressed in casting_frame about casting origin)
+        # and transform via Newton's 3rd law to equal-and-opposite wrench on target_frame.
+        n_tris = float(contact.getCastingNumContactingTriangles(state))
+        if n_tris > 0.0:
+            fc_v = contact.getCastingTotalContactForce(state)
+            mc_v = contact.getCastingTotalContactMoment(state)
+            F_C = np.array([fc_v.get(0), fc_v.get(1), fc_v.get(2)], dtype=np.float64)
+            M_C = np.array([mc_v.get(0), mc_v.get(1), mc_v.get(2)], dtype=np.float64)
+            F_T = -(R_TC @ F_C)
+            M_T = -(R_TC @ M_C) + np.cross(p_TC, F_T)
         else:
             F_T = np.zeros(3, dtype=np.float64)
             M_T = np.zeros(3, dtype=np.float64)
@@ -216,7 +204,6 @@ def _eval_batch(coord_batch: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.nda
         smooth_max_p = float(contact.getCastingTotalSmoothMaxPressure(state))
         area = float(contact.getCastingTotalContactArea(state))
         max_p = float(contact.getCastingTotalMaxPressure(state))
-        n_tris = float(contact.getCastingNumContactingTriangles(state))
 
         Y[row_idx, 0:3] = F_T
         Y[row_idx, 3:6] = M_T
@@ -324,19 +311,31 @@ def main() -> None:
 
     print(
         f"Sampling {len(all_coords)} poses for {args.contact_force} "
-        f"using {n_workers} worker(s)..."
+        f"using {n_workers} worker(s)...",
+        flush=True,
     )
 
     if n_workers == 1:
         _init_worker(str(args.model), args.contact_force, args.coords)
         results = [_eval_batch(b) for b in batches]
     else:
+        # Fail-fast 1-pose smoke test in main process so Pool never hangs respawning workers
+        _init_worker(str(args.model), args.contact_force, args.coords)
+        _eval_batch(all_coords[:1])
+        _WORKER_STATE.clear()
+
+        results = []
         with Pool(
             processes=n_workers,
             initializer=_init_worker,
             initargs=(str(args.model), args.contact_force, args.coords),
         ) as pool:
-            results = pool.map(_eval_batch, batches)
+            total_batches = len(batches)
+            report_every = max(1, total_batches // 8)
+            for b_idx, res in enumerate(pool.imap(_eval_batch, batches), start=1):
+                results.append(res)
+                if b_idx % report_every == 0 or b_idx == total_batches:
+                    print(f"  Completed batch {b_idx}/{total_batches}", flush=True)
 
     X = np.vstack([r[0] for r in results])
     Y = np.vstack([r[1] for r in results])

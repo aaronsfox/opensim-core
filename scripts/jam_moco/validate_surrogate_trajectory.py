@@ -58,17 +58,6 @@ def _evaluate_trajectory_on_mesh(
     target_frame = target_mesh.getMeshFrame()
     casting_frame = casting_mesh.getMeshFrame()
 
-    n_faces = casting_mesh.getNumFaces()
-    areas = np.array([casting_mesh.getTriangleAreas().get(i) for i in range(n_faces)], dtype=np.float64)
-    centers_c = np.array(
-        [[casting_mesh.getTriangleCenters().get(i).get(k) for k in range(3)] for i in range(n_faces)],
-        dtype=np.float64,
-    )
-    normals_c = np.array(
-        [[casting_mesh.getTriangleNormals().get(i).get(k) for k in range(3)] for i in range(n_faces)],
-        dtype=np.float64,
-    )
-
     table = osim.TimeSeriesTable(str(sto_path))
     times = np.array(list(table.getIndependentColumn()), dtype=np.float64)
     labels = list(table.getColumnLabels())
@@ -113,15 +102,14 @@ def _evaluate_trajectory_on_mesh(
         R_TC = np.array([[rot.get(a, b) for b in range(3)] for a in range(3)], dtype=np.float64)
         p_TC = np.array([p.get(0), p.get(1), p.get(2)], dtype=np.float64)
 
-        tri_p_vec = contact.getCastingTrianglePressure(state)
-        tri_p = np.fromiter((tri_p_vec.get(i) for i in range(n_faces)), dtype=np.float64, count=n_faces)
-        active = tri_p > 0.0
-        if np.any(active):
-            mag = tri_p[active] * areas[active]
-            f_T_tri = (normals_c[active] * mag[:, None]) @ R_TC.T
-            r_T_tri = centers_c[active] @ R_TC.T + p_TC[None, :]
-            F_T = f_T_tri.sum(axis=0)
-            M_T = np.cross(r_T_tri, f_T_tri).sum(axis=0)
+        n_tris = float(contact.getCastingNumContactingTriangles(state))
+        if n_tris > 0.0:
+            fc_v = contact.getCastingTotalContactForce(state)
+            mc_v = contact.getCastingTotalContactMoment(state)
+            F_C = np.array([fc_v.get(0), fc_v.get(1), fc_v.get(2)], dtype=np.float64)
+            M_C = np.array([mc_v.get(0), mc_v.get(1), mc_v.get(2)], dtype=np.float64)
+            F_T = -(R_TC @ F_C)
+            M_T = -(R_TC @ M_C) + np.cross(p_TC, F_T)
         else:
             F_T = np.zeros(3, dtype=np.float64)
             M_T = np.zeros(3, dtype=np.float64)
