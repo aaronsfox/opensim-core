@@ -477,8 +477,8 @@ def convert_jam_model_to_smooth_moco(
 
             surr = osim.SmoothSurrogateArticularContactForce(
                 fname,
-                target_mesh.getMeshFrame(),
-                casting_mesh.getMeshFrame(),
+                target_mesh.getFrame(),
+                casting_mesh.getFrame(),
                 str(surr_path),
             )
             surr.set_damping_coefficient(contact_damping)
