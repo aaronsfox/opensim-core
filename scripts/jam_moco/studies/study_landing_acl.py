@@ -31,6 +31,8 @@ Example (inside opensim_jam_moco.sif on HPC):
 from __future__ import annotations
 
 import argparse
+import json
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
@@ -40,8 +42,37 @@ from moco_jam_utils import (
     configure_moco_casadi_solver,
     convert_jam_model_to_smooth_moco,
     extract_scalar_outputs,
+    get_foot_contact_force_paths,
     summarize_ab_comparison,
 )
+
+
+def _load_passive_bounds(paths: list[Path] | None) -> dict[str, tuple[float, float]]:
+    """Load physiological 6-DOF knee/PFJ bounds from one or more JSON files."""
+    bounds: dict[str, tuple[float, float]] = {}
+    for p in paths or []:
+        data = json.loads(Path(p).read_text(encoding="utf-8"))
+        for k, v in data.items():
+            if k in PASSIVE_KNEE_COORDS and isinstance(v, (list, tuple)) and len(v) == 2:
+                bounds[k] = (float(v[0]), float(v[1]))
+    return bounds
+
+
+def _parse_external_force_names(external_loads_xml: Path) -> tuple[str | None, str | None]:
+    """Read (right_ext_force_name, left_ext_force_name) from an OpenSim ExternalLoads XML."""
+    tree = ET.parse(str(external_loads_xml))
+    root = tree.getroot()
+    right_name: str | None = None
+    left_name: str | None = None
+    for ef in root.iter("ExternalForce"):
+        name = ef.attrib.get("name", "")
+        body_el = ef.find("applied_to_body")
+        body = body_el.text.strip() if body_el is not None and body_el.text else ""
+        if body == "calcn_r":
+            right_name = name
+        elif body == "calcn_l":
+            left_name = name
+    return right_name, left_name
 
 
 def _parse_surrogates(items: list[str] | None) -> dict[str, Path]:
@@ -71,6 +102,11 @@ def _build_landing_study(
     max_iterations: int,
     dynamics_mode: str = "explicit",
     accel_weight: float = 1e-6,
+    passive_bounds: dict[str, tuple[float, float]] | None = None,
+    ground_contact: bool = False,
+    external_loads_xml: Path | None = None,
+    contact_tracking_weight: float = 0.0,
+    enforce_bilateral_symmetry: bool = False,
     warm_start_guess_path: Path | None = None,
 ):
     import opensim as osim
@@ -82,7 +118,21 @@ def _build_landing_study(
     problem.setModel(model)
     problem.setTimeBounds(t0, t1)
 
-    # 1. Kinematics tracking goal (tight for baseline, relaxed for minimized)
+    # 0. Clamp passive 6-DOF knee/PFJ secondary coordinates to physiological surrogate bounds
+    if passive_bounds:
+        coord_set = model.getCoordinateSet()
+        clamped_list = []
+        for i in range(coord_set.getSize()):
+            c = coord_set.get(i)
+            cname = c.getName()
+            if cname in passive_bounds:
+                lo, hi = passive_bounds[cname]
+                problem.setStateInfo(f"{c.getAbsolutePathString()}/value", osim.MocoBounds(lo, hi))
+                clamped_list.append(f"{cname}=[{lo:.3f},{hi:.3f}]")
+        if clamped_list:
+            print(f"Clamped passive 6-DOF knee bounds: {', '.join(clamped_list)}", flush=True)
+
+    # 1. Kinematics tracking goal (tight for baseline, very light for predictive Stage 2)
     # Zero out weights on passive 6-DOF knee/PFJ secondary coordinates (which IK held at 0)
     # so cartilage contact and ligaments govern their natural equilibrium freely.
     if tracking_weight > 0.0:
@@ -99,10 +149,43 @@ def _build_landing_study(
             if cname in PASSIVE_KNEE_COORDS:
                 tracking.setWeightForState(f"{c_path}/value", 0.0)
                 tracking.setWeightForState(f"{c_path}/speed", 0.0)
+            elif enforce_bilateral_symmetry and cname == "pelvis_tx":
+                # Keep mediolateral COM centered between both feet so zero-residual dynamics
+                # prevent shifting weight onto the unmodeled left leg.
+                tracking.setWeightForState(f"{c_path}/value", 40.0)
+            elif enforce_bilateral_symmetry and cname in (
+                "pelvis_list",
+                "pelvis_rot",
+                "lumbar_latbend",
+                "lumbar_rot",
+            ):
+                tracking.setWeightForState(f"{c_path}/value", 15.0)
             elif cname in ("pelvis_tx", "pelvis_ty", "pelvis_tz"):
                 # Upweight translations (meters^2 vs radians^2) so pelvis trajectory tracks tightly
                 tracking.setWeightForState(f"{c_path}/value", 10.0)
         problem.addGoal(tracking)
+
+    # 1b. Compliant foot-ground contact GRF tracking goal (Stage 1 firm, Stage 2 very light)
+    if ground_contact and external_loads_xml is not None and contact_tracking_weight > 0.0:
+        right_paths, left_paths = get_foot_contact_force_paths(model)
+        right_ef, left_ef = _parse_external_force_names(external_loads_xml)
+        if right_paths and left_paths and right_ef and left_ef:
+            ct = osim.MocoContactTrackingGoal("grf_tracking", contact_tracking_weight)
+            ct.setExternalLoadsFile(str(external_loads_xml.resolve()))
+            r_vec = osim.StdVectorString()
+            for p in right_paths:
+                r_vec.append(p)
+            l_vec = osim.StdVectorString()
+            for p in left_paths:
+                l_vec.append(p)
+            ct.addContactGroup(osim.MocoContactTrackingGoalGroup(r_vec, right_ef))
+            ct.addContactGroup(osim.MocoContactTrackingGoalGroup(l_vec, left_ef))
+            problem.addGoal(ct)
+            print(
+                f"Added MocoContactTrackingGoal (weight={contact_tracking_weight:g}): "
+                f"{right_ef} ({len(right_paths)} spheres), {left_ef} ({len(left_paths)} spheres).",
+                flush=True,
+            )
 
     # 2. Actuator / muscle effort goal (sum of squared controls)
     effort = osim.MocoControlGoal("control_effort", effort_weight)
@@ -216,6 +299,39 @@ def _collect_acl_metrics(
             metrics[f"Peak {knee_flex_coord} (deg)"] = float(np.rad2deg(np.max(np.abs(vals))))
             break
 
+    # Peak vertical GRF from compliant foot-ground contact spheres if present
+    right_paths, left_paths = get_foot_contact_force_paths(model)
+    if right_paths or left_paths:
+        import opensim as osim
+
+        eval_model = osim.Model(model)
+        state = eval_model.initSystem()
+        st_table = solution.exportToStatesTable()
+        st_labels = list(st_table.getColumnLabels())
+        st_times = list(st_table.getIndependentColumn())
+        r_forces = [
+            osim.SmoothSphereHalfSpaceForce.safeDownCast(eval_model.getComponent(p))
+            for p in right_paths
+        ]
+        l_forces = [
+            osim.SmoothSphereHalfSpaceForce.safeDownCast(eval_model.getComponent(p))
+            for p in left_paths
+        ]
+        peak_fy_r = 0.0
+        peak_fy_l = 0.0
+        for r_idx in range(st_table.getNumRows()):
+            state.setTime(float(st_times[r_idx]))
+            row = st_table.getRowAtIndex(r_idx)
+            for c_idx, lbl in enumerate(st_labels):
+                eval_model.setStateVariableValue(state, lbl, float(row[c_idx]))
+            eval_model.realizeDynamics(state)
+            fy_r = sum(float(cf.getRecordValues(state).get(1)) for cf in r_forces if cf is not None)
+            fy_l = sum(float(cf.getRecordValues(state).get(1)) for cf in l_forces if cf is not None)
+            peak_fy_r = max(peak_fy_r, abs(fy_r))
+            peak_fy_l = max(peak_fy_l, abs(fy_l))
+        metrics["Peak Right vertical GRF (N)"] = float(peak_fy_r)
+        metrics["Peak Left vertical GRF (N)"] = float(peak_fy_l)
+
     if hasattr(solution, "getObjective"):
         metrics["Objective value"] = float(solution.getObjective())
     return metrics
@@ -265,7 +381,37 @@ def parse_args() -> argparse.Namespace:
         "--external-loads",
         type=Path,
         default=None,
-        help="Optional OpenSim ExternalLoads XML file (e.g., bilateral landing force plates).",
+        help="OpenSim ExternalLoads XML file (applied directly unless --ground-contact is set, in which case it is used by MocoContactTrackingGoal).",
+    )
+    parser.add_argument(
+        "--ground-contact",
+        action="store_true",
+        help="Use 6-sphere-per-foot SmoothSphereHalfSpaceForce ground contact with ZERO pelvis residuals and MocoContactTrackingGoal.",
+    )
+    parser.add_argument(
+        "--ground-y",
+        type=float,
+        default=0.0,
+        help="Ground plane Y height in meters when --ground-contact is enabled (default: 0.0).",
+    )
+    parser.add_argument(
+        "--contact-tracking-weight",
+        type=float,
+        default=5e-3,
+        help="Baseline MocoContactTrackingGoal weight when --ground-contact is enabled (default: 5e-3).",
+    )
+    parser.add_argument(
+        "--minimized-contact-scale",
+        type=float,
+        default=0.05,
+        help="Multiplier on contact-tracking-weight in Stage 2 predictive ACL solve (default: 0.05).",
+    )
+    parser.add_argument(
+        "--passive-bounds-json",
+        action="append",
+        type=Path,
+        default=[],
+        help="JSON file(s) of physiological 6-DOF knee/PFJ bounds to clamp passive coordinates inside the surrogate domain.",
     )
     parser.add_argument(
         "--surrogate",
@@ -304,8 +450,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--minimized-tracking-scale",
         type=float,
-        default=0.15,
-        help="Multiplier on tracking-weight during the ACL-minimized solve so landing kinematics can adapt.",
+        default=None,
+        help="Multiplier on tracking-weight in Stage 2 (default: 0.05 with --ground-contact, 0.15 otherwise).",
     )
     parser.add_argument("--effort-weight", type=float, default=0.1, help="Control effort goal weight.")
     parser.add_argument(
@@ -340,6 +486,12 @@ def main() -> None:
     args = parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=True)
     surrogate_map = _parse_surrogates(args.surrogate)
+    passive_bounds = _load_passive_bounds(args.passive_bounds_json)
+    min_track_scale = (
+        args.minimized_tracking_scale
+        if args.minimized_tracking_scale is not None
+        else (0.05 if args.ground_contact else 0.15)
+    )
 
     smooth_model_path = args.output_dir / f"landing_{args.actuation}_smooth_moco.osim"
     model = convert_jam_model_to_smooth_moco(
@@ -349,6 +501,8 @@ def main() -> None:
         lock_pfj=args.lock_pfj,
         lock_upper_limb=args.lock_upper_limb,
         external_loads_xml=args.external_loads,
+        ground_contact=args.ground_contact,
+        ground_y=args.ground_y,
         output_model_path=smooth_model_path,
     )
 
@@ -359,7 +513,7 @@ def main() -> None:
         baseline_sol = osim.MocoTrajectory(str(args.baseline_guess))
         baseline_sto = args.baseline_guess
     else:
-        print("\n=== Stage 1: Solving Baseline Single-Leg Landing (w_acl = 0.0) ===")
+        print("\n=== Stage 1: Solving Baseline Landing (w_acl = 0.0) ===", flush=True)
         base_study = _build_landing_study(
             model=model,
             states_ref_path=args.states_ref,
@@ -377,23 +531,28 @@ def main() -> None:
             max_iterations=args.max_iterations,
             dynamics_mode=args.dynamics_mode,
             accel_weight=args.accel_weight,
+            passive_bounds=passive_bounds,
+            ground_contact=args.ground_contact,
+            external_loads_xml=args.external_loads,
+            contact_tracking_weight=args.contact_tracking_weight,
+            enforce_bilateral_symmetry=False,
         )
         baseline_sol = base_study.solve()
         baseline_sol.write(str(baseline_sto))
-        print(f"Saved baseline solution to {baseline_sto}")
+        print(f"Saved baseline solution to {baseline_sto}", flush=True)
 
     if args.acl_weight <= 0.0:
         print("acl_weight <= 0: finished baseline-only run.")
         return
 
     # --- Stage 2: ACL-Minimized (warm-started from Baseline) ---
-    print(f"\n=== Stage 2: Solving ACL-Minimized Landing (w_acl = {args.acl_weight}) ===")
+    print(f"\n=== Stage 2: Solving Predictive ACL-Minimized Landing (w_acl = {args.acl_weight}) ===", flush=True)
     min_study = _build_landing_study(
         model=model,
         states_ref_path=args.states_ref,
         t0=args.t0,
         t1=args.t1,
-        tracking_weight=args.tracking_weight * args.minimized_tracking_scale,
+        tracking_weight=args.tracking_weight * min_track_scale,
         effort_weight=args.effort_weight,
         acl_force_paths=args.acl_forces,
         acl_weight=args.acl_weight,
@@ -405,6 +564,11 @@ def main() -> None:
         max_iterations=args.max_iterations,
         dynamics_mode=args.dynamics_mode,
         accel_weight=args.accel_weight,
+        passive_bounds=passive_bounds,
+        ground_contact=args.ground_contact,
+        external_loads_xml=args.external_loads,
+        contact_tracking_weight=args.contact_tracking_weight * args.minimized_contact_scale,
+        enforce_bilateral_symmetry=args.ground_contact,
         warm_start_guess_path=baseline_sto,
     )
     min_sol = min_study.solve()

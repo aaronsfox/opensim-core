@@ -343,6 +343,109 @@ def _add_coordinate_actuator(
     model.addForce(act)
 
 
+def add_foot_ground_contact_spheres(
+    model,
+    ground_y: float = 0.0,
+    stiffness: float = 1.0e6,
+    dissipation: float = 2.0,
+    friction: float = 0.8,
+) -> tuple[list[str], list[str]]:
+    """Attach a symmetric 6-sphere-per-foot SmoothSphereHalfSpaceForce contact model.
+
+    All 6 spheres per side attach to `calcn_r` / `calcn_l` (matching `ExternalForce`
+    `applied_to_body` directly for `MocoContactTrackingGoal`) and contact a flat
+    `ContactHalfSpace` floor at `y = ground_y` with outward normal `+Y`.
+    Returns `(right_force_paths, left_force_paths)`.
+    """
+    import math
+    import opensim as osim
+
+    # Remove any pre-existing floor/foot contact spheres to keep idempotent
+    floor_name = "ground_floor"
+    cg_set = model.updContactGeometrySet()
+    if cg_set.contains(floor_name):
+        floor = osim.ContactHalfSpace.safeDownCast(cg_set.get(floor_name))
+    else:
+        floor = osim.ContactHalfSpace(
+            osim.Vec3(0.0, float(ground_y), 0.0),
+            osim.Vec3(0.0, 0.0, -0.5 * math.pi),
+            model.getGround(),
+            floor_name,
+        )
+        model.addContactGeometry(floor)
+
+    # 6 symmetric spheres on calcn_r (x=anterior, y=superior, z=lateral); mirrored in z for calcn_l
+    right_specs = [
+        ("heel_med", (0.000, 0.012, -0.018), 0.030),
+        ("heel_lat", (0.000, 0.012, 0.022), 0.030),
+        ("mid_med", (0.085, 0.008, -0.020), 0.025),
+        ("mid_lat", (0.085, 0.008, 0.032), 0.025),
+        ("fore_med", (0.175, 0.006, -0.032), 0.025),
+        ("fore_lat", (0.175, 0.006, 0.048), 0.025),
+    ]
+
+    body_set = model.getBodySet()
+    right_paths: list[str] = []
+    left_paths: list[str] = []
+
+    for side, body_name, z_sign, out_list in (
+        ("r", "calcn_r", 1.0, right_paths),
+        ("l", "calcn_l", -1.0, left_paths),
+    ):
+        body = body_set.get(body_name)
+        for tag, (x, y, z), rad in right_specs:
+            sname = f"sphere_{side}_{tag}"
+            fname = f"contact_{side}_{tag}"
+            sphere = osim.ContactSphere(
+                float(rad),
+                osim.Vec3(float(x), float(y), float(z * z_sign)),
+                body,
+                sname,
+            )
+            model.addContactGeometry(sphere)
+
+            cforce = osim.SmoothSphereHalfSpaceForce(fname, sphere, floor)
+            cforce.set_stiffness(float(stiffness))
+            cforce.set_dissipation(float(dissipation))
+            cforce.set_static_friction(float(friction))
+            cforce.set_dynamic_friction(float(friction))
+            cforce.set_viscous_friction(0.5)
+            cforce.set_transition_velocity(0.2)
+            cforce.set_constant_contact_force(1e-5)
+            cforce.set_hertz_smoothing(300.0)
+            cforce.set_hunt_crossley_smoothing(50.0)
+            model.addForce(cforce)
+            out_list.append(f"/forceset/{fname}")
+
+    model.finalizeFromProperties()
+    model.finalizeConnections()
+    print(
+        f"Added {len(right_paths)} right + {len(left_paths)} left SmoothSphereHalfSpaceForce "
+        f"foot-ground contacts (floor y={ground_y:.3f} m, E={stiffness:.1e}).",
+        flush=True,
+    )
+    return right_paths, left_paths
+
+
+def get_foot_contact_force_paths(model) -> tuple[list[str], list[str]]:
+    """Return `(right_paths, left_paths)` for SmoothSphereHalfSpaceForce components in `model`."""
+    import opensim as osim
+
+    right_paths: list[str] = []
+    left_paths: list[str] = []
+    fset = model.getForceSet()
+    for i in range(fset.getSize()):
+        f = fset.get(i)
+        if osim.SmoothSphereHalfSpaceForce.safeDownCast(f) is None:
+            continue
+        name = f.getName()
+        if name.startswith("contact_r_"):
+            right_paths.append(f"/forceset/{name}")
+        elif name.startswith("contact_l_"):
+            left_paths.append(f"/forceset/{name}")
+    return right_paths, left_paths
+
+
 def convert_jam_model_to_smooth_moco(
     base_model_path: Path,
     surrogate_map: dict[str, Path],
@@ -350,6 +453,9 @@ def convert_jam_model_to_smooth_moco(
     lock_pfj: bool | None = None,
     lock_upper_limb: bool = False,
     external_loads_xml: Path | None = None,
+    ground_contact: bool = False,
+    ground_y: float = 0.0,
+    include_pelvis_residuals: bool | None = None,
     smooth_ligaments: bool = True,
     strain_smoothing_width: float = 0.002,
     force_smoothing_width: float = 1.0,
@@ -395,6 +501,9 @@ def convert_jam_model_to_smooth_moco(
 
     if lock_pfj is None:
         lock_pfj = actuation_mode == "torque"
+    if include_pelvis_residuals is None:
+        # Predictive foot-ground contact runs with ZERO pelvis residuals (100% dynamically consistent)
+        include_pelvis_residuals = not ground_contact
 
     model = osim.Model(str(base_model_path))
     # Rebuild Component subcomponent hierarchy from mutated Sets before reconnecting sockets
@@ -605,7 +714,7 @@ def convert_jam_model_to_smooth_moco(
         if ignore_tendon_compliance:
             processor.append(osim.ModOpIgnoreTendonCompliance())
 
-    if external_loads_xml is not None:
+    if external_loads_xml is not None and not ground_contact:
         ext_path = Path(external_loads_xml).resolve()
         if not ext_path.exists():
             raise FileNotFoundError(f"ExternalLoads XML not found: {ext_path}")
@@ -613,9 +722,13 @@ def convert_jam_model_to_smooth_moco(
         print(f"Attached ExternalLoads from {ext_path}")
 
     moco_model = processor.process()
+    moco_model.finalizeFromProperties()
     moco_model.finalizeConnections()
 
-    # 4. Add CoordinateActuators (full torque actuators or muscle-mode reserves/residuals)
+    if ground_contact:
+        add_foot_ground_contact_spheres(moco_model, ground_y=ground_y)
+
+    # 5. Add CoordinateActuators (full torque actuators or muscle-mode reserves/residuals)
     # Strictly exclude passive 6-DOF knee/PFJ secondary coordinates so contact + ligaments govern them.
     moco_coords = moco_model.getCoordinateSet()
     added_acts = 0
@@ -625,10 +738,11 @@ def convert_jam_model_to_smooth_moco(
         if c.getDefaultLocked() or cname in PASSIVE_KNEE_COORDS:
             continue
         if cname in PELVIS_COORDS:
-            _add_coordinate_actuator(
-                moco_model, cname, pelvis_residual_force, name_prefix="residual"
-            )
-            added_acts += 1
+            if include_pelvis_residuals:
+                _add_coordinate_actuator(
+                    moco_model, cname, pelvis_residual_force, name_prefix="residual"
+                )
+                added_acts += 1
         elif actuation_mode == "torque":
             opt_f = 100.0 if cname.startswith(("lumbar_",) + UPPER_LIMB_AND_NECK_PREFIXES) else torque_optimal_force
             _add_coordinate_actuator(moco_model, cname, opt_f, name_prefix="torque")
@@ -644,10 +758,13 @@ def convert_jam_model_to_smooth_moco(
                 )
             added_acts += 1
 
+    moco_model.finalizeFromProperties()
     moco_model.finalizeConnections()
     print(
-        f"Actuation mode='{actuation_mode}', lock_pfj={lock_pfj}: "
-        f"added {added_acts} CoordinateActuator(s) (excluding passive 6-DOF knee/PFJ coordinates)."
+        f"Actuation mode='{actuation_mode}', lock_pfj={lock_pfj}, "
+        f"ground_contact={ground_contact}, pelvis_residuals={include_pelvis_residuals}: "
+        f"added {added_acts} CoordinateActuator(s) (excluding passive 6-DOF knee/PFJ coordinates).",
+        flush=True,
     )
 
     if output_model_path is not None:
