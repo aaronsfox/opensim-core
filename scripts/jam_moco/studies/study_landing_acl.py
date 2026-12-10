@@ -69,6 +69,7 @@ def _build_landing_study(
     num_mesh_intervals: int,
     threads: int,
     max_iterations: int,
+    dynamics_mode: str = "explicit",
     accel_weight: float = 1e-6,
     warm_start_guess_path: Path | None = None,
 ):
@@ -129,29 +130,52 @@ def _build_landing_study(
         convergence_tol=1e-2,
         constraint_tol=1e-3,
         max_iterations=max_iterations,
+        dynamics_mode=dynamics_mode,
         accel_weight=accel_weight,
     )
 
     if warm_start_guess_path is not None and warm_start_guess_path.exists():
-        print(f"Warm-starting '{study_name}' from {warm_start_guess_path}")
+        print(f"Warm-starting '{study_name}' from {warm_start_guess_path}", flush=True)
         solver.setGuessFile(str(warm_start_guess_path))
     else:
-        # Seed Stage 1 initial guess directly from the experimental IK trajectory
+        # Seed Stage 1 initial guess directly from the experimental IK trajectory (values + speeds)
         try:
             guess = solver.createGuess("bounds")
+            ik_model = osim.Model(model)
+            ik_model.initSystem()
             ik_proc = osim.TableProcessor(str(states_ref_path))
             ik_proc.append(osim.TabOpUseAbsoluteStateNames())
-            ik_table = ik_proc.processAndConvertToRadians(model)
-            # Drop any columns not in the model (e.g., welded pf_* coordinates)
+            ik_table = ik_proc.processAndConvertToRadians(ik_model)
+            del ik_model
+
+            # Drop columns not present in the model (e.g., welded pf_* coordinates)
             valid_states = set(list(guess.getStateNames()))
             for lbl in list(ik_table.getColumnLabels()):
                 if lbl not in valid_states:
                     ik_table.removeColumn(lbl)
             guess.insertStatesTrajectory(ik_table, True)
+
+            # Populate coordinate speeds via finite differences of the seeded values
+            g_times = np.array([float(guess.getTime()[i]) for i in range(guess.getNumTimes())])
+            for sname in list(guess.getStateNames()):
+                if sname.endswith("/value"):
+                    spd_name = sname[:-6] + "/speed"
+                    if spd_name in valid_states:
+                        v = guess.getState(sname)
+                        vals = np.array([float(v[i]) for i in range(v.size())])
+                        spds = np.gradient(vals, g_times)
+                        spd_vec = osim.Vector(len(spds), 0.0)
+                        for idx, sv in enumerate(spds):
+                            spd_vec.set(idx, float(sv))
+                        guess.setState(spd_name, spd_vec)
+
             solver.setGuess(guess)
-            print(f"Initialized '{study_name}' guess from IK reference ({states_ref_path.name}).")
+            print(
+                f"Initialized '{study_name}' guess (values + speeds) from IK reference ({states_ref_path.name}).",
+                flush=True,
+            )
         except Exception as exc:
-            print(f"Note: could not seed guess from IK ({exc}); using default bounds guess.")
+            print(f"Note: could not seed guess from IK ({exc}); using default bounds guess.", flush=True)
 
     return study
 
@@ -285,10 +309,16 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--effort-weight", type=float, default=0.1, help="Control effort goal weight.")
     parser.add_argument(
+        "--dynamics-mode",
+        choices=["explicit", "implicit"],
+        default="explicit",
+        help="Multibody dynamics mode for MocoCasADiSolver (default: explicit).",
+    )
+    parser.add_argument(
         "--accel-weight",
         type=float,
         default=1e-6,
-        help="Implicit multibody acceleration regularization weight (default: 1e-6).",
+        help="Implicit multibody acceleration regularization weight (only used when --dynamics-mode implicit).",
     )
     parser.add_argument("--knee-flex-coord", default="knee_flex_r", help="Knee flexion coordinate name for reporting.")
     parser.add_argument("--mesh-intervals", type=int, default=25, help="Number of collocation mesh intervals.")
@@ -345,6 +375,7 @@ def main() -> None:
             num_mesh_intervals=args.mesh_intervals,
             threads=args.threads,
             max_iterations=args.max_iterations,
+            dynamics_mode=args.dynamics_mode,
             accel_weight=args.accel_weight,
         )
         baseline_sol = base_study.solve()
@@ -372,6 +403,7 @@ def main() -> None:
         num_mesh_intervals=args.mesh_intervals,
         threads=args.threads,
         max_iterations=args.max_iterations,
+        dynamics_mode=args.dynamics_mode,
         accel_weight=args.accel_weight,
         warm_start_guess_path=baseline_sto,
     )

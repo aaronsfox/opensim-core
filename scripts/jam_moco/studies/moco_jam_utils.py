@@ -667,15 +667,17 @@ def configure_moco_casadi_solver(
     max_iterations: int = 2000,
     fd_scheme: str = "central",
     linear_solver: str = "auto",
+    dynamics_mode: str = "explicit",
     accel_weight: float = 1e-6,
 ):
-    """Initialize and configure MocoCasADiSolver for stiff 6-DOF knee models."""
+    """Initialize and configure MocoCasADiSolver for smooth 6-DOF knee models."""
     solver = study.initCasADiSolver()
     solver.set_num_mesh_intervals(num_mesh_intervals)
     solver.set_transcription_scheme("hermite-simpson")
-    solver.set_multibody_dynamics_mode("implicit")
-    solver.set_minimize_implicit_multibody_accelerations(True)
-    solver.set_implicit_multibody_accelerations_weight(accel_weight)
+    solver.set_multibody_dynamics_mode(dynamics_mode)
+    if dynamics_mode == "implicit":
+        solver.set_minimize_implicit_multibody_accelerations(True)
+        solver.set_implicit_multibody_accelerations_weight(accel_weight)
     solver.set_optim_finite_difference_scheme(fd_scheme)
     solver.set_optim_convergence_tolerance(convergence_tol)
     solver.set_optim_constraint_tolerance(constraint_tol)
@@ -693,8 +695,9 @@ def configure_moco_casadi_solver(
         solver.set_optim_hessian_approximation("limited-memory")
     print(
         f"Configured MocoCasADiSolver: intervals={num_mesh_intervals}, "
-        f"threads={threads}, dynamics=implicit, fd={fd_scheme}, "
-        f"recommended_ipopt_ls={chosen_ls}"
+        f"threads={threads}, dynamics={dynamics_mode}, fd={fd_scheme}, "
+        f"recommended_ipopt_ls={chosen_ls}",
+        flush=True,
     )
     return solver
 
