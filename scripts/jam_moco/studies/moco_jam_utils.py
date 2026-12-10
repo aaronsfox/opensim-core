@@ -688,7 +688,15 @@ def extract_scalar_outputs(
     for p in output_paths:
         path_vec.append(p)
 
-    table = osim.analyze(model, trajectory, path_vec)
+    if hasattr(osim, "analyzeMocoTrajectory"):
+        table = osim.analyzeMocoTrajectory(model, trajectory, path_vec)
+    else:
+        table = osim.analyze(
+            model,
+            trajectory.exportToStatesTable(),
+            trajectory.exportToControlsTable(),
+            path_vec,
+        )
     times = np.array(list(table.getIndependentColumn()), dtype=np.float64)
     labels = list(table.getColumnLabels())
     results: dict[str, np.ndarray] = {}
