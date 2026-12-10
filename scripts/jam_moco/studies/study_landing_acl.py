@@ -69,6 +69,7 @@ def _build_landing_study(
     num_mesh_intervals: int,
     threads: int,
     max_iterations: int,
+    accel_weight: float = 1e-6,
     warm_start_guess_path: Path | None = None,
 ):
     import opensim as osim
@@ -92,10 +93,14 @@ def _build_landing_study(
         coord_set = model.getCoordinateSet()
         for i in range(coord_set.getSize()):
             c = coord_set.get(i)
-            if c.getName() in PASSIVE_KNEE_COORDS:
-                c_path = c.getAbsolutePathString()
+            cname = c.getName()
+            c_path = c.getAbsolutePathString()
+            if cname in PASSIVE_KNEE_COORDS:
                 tracking.setWeightForState(f"{c_path}/value", 0.0)
                 tracking.setWeightForState(f"{c_path}/speed", 0.0)
+            elif cname in ("pelvis_tx", "pelvis_ty", "pelvis_tz"):
+                # Upweight translations (meters^2 vs radians^2) so pelvis trajectory tracks tightly
+                tracking.setWeightForState(f"{c_path}/value", 10.0)
         problem.addGoal(tracking)
 
     # 2. Actuator / muscle effort goal (sum of squared controls)
@@ -124,11 +129,29 @@ def _build_landing_study(
         convergence_tol=1e-2,
         constraint_tol=1e-3,
         max_iterations=max_iterations,
+        accel_weight=accel_weight,
     )
 
     if warm_start_guess_path is not None and warm_start_guess_path.exists():
         print(f"Warm-starting '{study_name}' from {warm_start_guess_path}")
         solver.setGuessFile(str(warm_start_guess_path))
+    else:
+        # Seed Stage 1 initial guess directly from the experimental IK trajectory
+        try:
+            guess = solver.createGuess("bounds")
+            ik_proc = osim.TableProcessor(str(states_ref_path))
+            ik_proc.append(osim.TabOpUseAbsoluteStateNames())
+            ik_table = ik_proc.processAndConvertToRadians(model)
+            # Drop any columns not in the model (e.g., welded pf_* coordinates)
+            valid_states = set(list(guess.getStateNames()))
+            for lbl in list(ik_table.getColumnLabels()):
+                if lbl not in valid_states:
+                    ik_table.removeColumn(lbl)
+            guess.insertStatesTrajectory(ik_table, True)
+            solver.setGuess(guess)
+            print(f"Initialized '{study_name}' guess from IK reference ({states_ref_path.name}).")
+        except Exception as exc:
+            print(f"Note: could not seed guess from IK ({exc}); using default bounds guess.")
 
     return study
 
@@ -253,14 +276,20 @@ def parse_args() -> argparse.Namespace:
         default=1.0,
         help="Weight on the ACL minimization goal for the Minimized condition (if 0, runs baseline only).",
     )
-    parser.add_argument("--tracking-weight", type=float, default=1.0, help="Baseline kinematics tracking weight.")
+    parser.add_argument("--tracking-weight", type=float, default=25.0, help="Baseline kinematics tracking weight.")
     parser.add_argument(
         "--minimized-tracking-scale",
         type=float,
         default=0.15,
         help="Multiplier on tracking-weight during the ACL-minimized solve so landing kinematics can adapt.",
     )
-    parser.add_argument("--effort-weight", type=float, default=0.1, help="Muscle effort goal weight.")
+    parser.add_argument("--effort-weight", type=float, default=0.1, help="Control effort goal weight.")
+    parser.add_argument(
+        "--accel-weight",
+        type=float,
+        default=1e-6,
+        help="Implicit multibody acceleration regularization weight (default: 1e-6).",
+    )
     parser.add_argument("--knee-flex-coord", default="knee_flex_r", help="Knee flexion coordinate name for reporting.")
     parser.add_argument("--mesh-intervals", type=int, default=25, help="Number of collocation mesh intervals.")
     parser.add_argument("--threads", type=int, default=8, help="Parallel threads for MocoCasADiSolver.")
@@ -316,6 +345,7 @@ def main() -> None:
             num_mesh_intervals=args.mesh_intervals,
             threads=args.threads,
             max_iterations=args.max_iterations,
+            accel_weight=args.accel_weight,
         )
         baseline_sol = base_study.solve()
         baseline_sol.write(str(baseline_sto))
@@ -342,6 +372,7 @@ def main() -> None:
         num_mesh_intervals=args.mesh_intervals,
         threads=args.threads,
         max_iterations=args.max_iterations,
+        accel_weight=args.accel_weight,
         warm_start_guess_path=baseline_sto,
     )
     min_sol = min_study.solve()

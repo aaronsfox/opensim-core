@@ -543,6 +543,26 @@ def convert_jam_model_to_smooth_moco(
             "SmoothSurrogateArticularContactForce."
         )
 
+    # Remove unused Smith2018ContactMesh objects if no Smith2018ArticularContactForce remains,
+    # so saved smooth Moco .osim models load cleanly without requiring external .stl meshes.
+    has_smith_contact = any(
+        osim.Smith2018ArticularContactForce.safeDownCast(force_set.get(i)) is not None
+        for i in range(force_set.getSize())
+    )
+    if not has_smith_contact:
+        cg_set = model.updContactGeometrySet()
+        mesh_names = [
+            cg_set.get(i).getName()
+            for i in range(cg_set.getSize())
+            if osim.Smith2018ContactMesh.safeDownCast(cg_set.get(i)) is not None
+        ]
+        for mname in mesh_names:
+            idx = cg_set.getIndex(mname)
+            if idx >= 0:
+                cg_set.remove(idx)
+        if mesh_names:
+            print(f"Removed {len(mesh_names)} unused Smith2018ContactMesh(es) for self-contained smooth model.")
+
     # Rebuild Component subcomponent hierarchy from mutated Sets before reconnecting sockets
     model.finalizeFromProperties()
     model.finalizeConnections()
@@ -647,6 +667,7 @@ def configure_moco_casadi_solver(
     max_iterations: int = 2000,
     fd_scheme: str = "central",
     linear_solver: str = "auto",
+    accel_weight: float = 1e-6,
 ):
     """Initialize and configure MocoCasADiSolver for stiff 6-DOF knee models."""
     solver = study.initCasADiSolver()
@@ -654,7 +675,7 @@ def configure_moco_casadi_solver(
     solver.set_transcription_scheme("hermite-simpson")
     solver.set_multibody_dynamics_mode("implicit")
     solver.set_minimize_implicit_multibody_accelerations(True)
-    solver.set_implicit_multibody_accelerations_weight(1e-3)
+    solver.set_implicit_multibody_accelerations_weight(accel_weight)
     solver.set_optim_finite_difference_scheme(fd_scheme)
     solver.set_optim_convergence_tolerance(convergence_tol)
     solver.set_optim_constraint_tolerance(constraint_tol)
