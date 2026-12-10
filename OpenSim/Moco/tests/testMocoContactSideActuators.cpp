@@ -161,12 +161,12 @@ TEST_CASE("ContactSidePointActuator loads") {
         for (const double g : actuator.calcPointGates(state)) {
             CHECK_THAT(g, WithinRel(gate, 1e-6));
         }
-        // Shares (w + 1e-3) / sum(w + 1e-3) sum to 1.
+        // Shares (w + 1e-6) / sum(w + 1e-6) sum to 1.
         const double normal = maxForce * gate * 0.8;
         checkVec3(actuator.calcGroundReactionForce(state),
                 Vec3(mu * normal * 0.5, normal, 0), 1e-8);
         // CoP x: share-weighted mean of -0.1 (heel) and 0.1 (toe).
-        const double heel = 2 * (0.2 + 1e-3) / (1.6 + 4e-3);
+        const double heel = 2 * (0.2 + 1e-6) / (1.6 + 4e-6);
         checkVec3(actuator.calcCenterOfPressure(state),
                 Vec3(heel * -halfLength + (1 - heel) * halfLength, 0, 0),
                 1e-10);
@@ -488,6 +488,105 @@ TEST_CASE("Contact complementarity") {
         problem.addPathConstraint<MocoContactPointConstraint>()
                 ->setEnforceContactComplementarity(true);
         CHECK_THROWS(problem.createRep());
+    }
+
+    SECTION("Friction cone constraint") {
+        Model model = createFootModel<ContactSidePointActuator>(
+                "distance", "constraint");
+        MocoProblem problem;
+        problem.setModelAsCopy(model);
+        problem.setTimeBounds(0, 1);
+        auto* constraint =
+                problem.addPathConstraint<MocoContactPointConstraint>();
+        constraint->setName("contact");
+        constraint->setEnforceFrictionCone(true);
+        const auto rep = problem.createRep();
+        const auto& con = rep.getPathConstraint("contact");
+        const auto& info = con.getConstraintInfo();
+        // 4 points + 1 friction cone equation.
+        REQUIRE(info.getNumEquations() == 5);
+        CHECK(info.getConstraintLabels()[4] == "contact_contact_friction_cone");
+        CHECK(info.getBounds()[4].getUpper() == 1.0);
+
+        // Evaluate u_x = 0.6, u_z = 0.8 -> u_x^2 + u_z^2 = 1.0.
+        SimTK::State& state = model.initSystem();
+        setFoot(model, state, halfHeight, {1, 1, 1, 1, 1, 0.6, 0.8, 0});
+        SimTK::Vector errors(5);
+        con.calcPathConstraintErrors(state, errors);
+        CHECK_THAT(errors[4], WithinAbs(1.0, 1e-12));
+    }
+
+    SECTION("Time constant validation, power outputs, and small ghost load") {
+        // Invalid time constants throw InvalidPropertyValue.
+        {
+            Model bad = createFootModel<ContactSidePointActuator>();
+            bad.updComponent<ContactSidePointActuator>("/forceset/contact")
+                    .set_load_time_constant(0.0);
+            CHECK_THROWS_AS(bad.finalizeFromProperties(), InvalidPropertyValue);
+        }
+        {
+            Model bad = createFootModel<ContactSidePointActuator>();
+            bad.updComponent<ContactSidePointActuator>("/forceset/contact")
+                    .set_shear_time_constant(-0.01);
+            CHECK_THROWS_AS(bad.finalizeFromProperties(), InvalidPropertyValue);
+        }
+
+        // Unweighted point gets negligible ghost load (< 1e-5).
+        Model model = createFootModel<ContactSidePointActuator>(
+                "distance", "constraint");
+        SimTK::State& state = model.initSystem();
+        const auto& actuator = model.getComponent<ContactSidePointActuator>(
+                "/forceset/contact");
+        setFoot(model, state, halfHeight, {1.0, 1.0, 0.0, 0.0, 0.0, 0, 0, 0});
+        const auto loads = actuator.calcPointLoads(state);
+        CHECK(loads[1] < 1e-5);
+
+        // Power and positive_power outputs: moving down with upward GRF ->
+        // negative power (dissipative), positive_power == 0.
+        setFoot(model, state, halfHeight, {0.5, 1, 1, 1, 1, 0, 0, 0}, 0, -0.5);
+        CHECK(actuator.calcPower(state) < 0.0);
+        CHECK(actuator.calcPositivePower(state) == 0.0);
+
+        // Moving up with upward GRF -> positive power (active ground).
+        setFoot(model, state, halfHeight, {0.5, 1, 1, 1, 1, 0, 0, 0}, 0, 0.5);
+        CHECK(actuator.calcPower(state) > 0.0);
+        CHECK_THAT(actuator.calcPositivePower(state),
+                WithinRel(actuator.calcPower(state), 1e-12));
+    }
+
+    SECTION("MocoContactPenaltyGoal passivity and path deduplication") {
+        Model model = createFootModel<ContactSidePointActuator>(
+                "velocity", "constraint");
+        MocoProblem problem;
+        problem.setModelAsCopy(model);
+        problem.setTimeBounds(0, 1);
+        auto* goal = problem.addGoal<MocoContactPenaltyGoal>("penalty");
+        // Duplicate path should be deduplicated.
+        goal->addActuatorPath("/forceset/contact");
+        goal->addActuatorPath("/forceset/contact");
+        goal->setHeightWeight(0.0);
+        goal->setSlidingWeight(0.0);
+        goal->setTangentialPowerWeight(1.0);
+        goal->setNormalPowerWeight(1.0);
+        const auto rep = problem.createRep();
+        const auto& penaltyGoal = rep.getCost("penalty");
+
+        // Positive tangential power (F_x > 0, v_x > 0) and upward motion
+        // (v_y > 0) produce a larger integrand than opposing friction and
+        // downward motion.
+        SimTK::State& state = model.initSystem();
+        model.getCoordinateSet().get("tx").setSpeedValue(state, 0.5);
+        setFoot(model, state, halfHeight, {1.0, 1, 1, 1, 1, 0.8, 0, 0}, 0, 0.5);
+        const double activeIntegrand =
+                penaltyGoal.calcIntegrand({0.0, state, SimTK::Vector()});
+
+        model.getCoordinateSet().get("tx").setSpeedValue(state, 0.5);
+        setFoot(model, state, halfHeight, {1.0, 1, 1, 1, 1, -0.8, 0, 0}, 0,
+                -0.5);
+        const double passiveIntegrand =
+                penaltyGoal.calcIntegrand({0.0, state, SimTK::Vector()});
+
+        CHECK(activeIntegrand > 10.0 * passiveIntegrand);
     }
 }
 

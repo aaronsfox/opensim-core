@@ -225,8 +225,9 @@ using namespace SimTK;
 %rename OpenSim::ZeroMomentPointEstimator::adoptContactSide private_adoptContactSide;
 %typemap(javacode) OpenSim::ZeroMomentPointEstimator %{
   public int adoptContactSide(ContactSide side) {
+      int index = private_adoptContactSide(side);
       side.markAdopted();
-      return private_adoptContactSide(side);
+      return index;
   }
 %}
 
@@ -234,8 +235,9 @@ using namespace SimTK;
 %rename OpenSim::ContactSide::adoptContactPoint private_adoptContactPoint;
 %typemap(javacode) OpenSim::ContactSide %{
   public int adoptContactPoint(ContactPoint point) {
+      int index = private_adoptContactPoint(point);
       point.markAdopted();
-      return private_adoptContactPoint(point);
+      return index;
   }
 %}
 

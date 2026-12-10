@@ -29,8 +29,10 @@ using namespace OpenSim;
 using SimTK::Vec3;
 
 namespace {
-// Keeps the shares defined when all distribution weights are zero.
-constexpr double weightOffset = 1e-3;
+// Keeps the shares defined when all distribution weights are zero, while
+// remaining small enough that an unweighted airborne point on a pitched foot
+// does not violate the default complementarity tolerance (3e-4).
+constexpr double weightOffset = 1e-6;
 } // namespace
 
 ContactSidePointActuator::ContactSidePointActuator() = default;
@@ -85,19 +87,26 @@ ContactSidePointActuator::calcContactLocations(
         const SimTK::State& state) const {
     const ContactSide& side = getContactSide();
     const std::vector<double> loads = calcPointLoads(state);
+    const double mu = get_friction_coefficient();
+    const Vec3 shear = getShearRatios(state);
     std::vector<ContactLocation> locations;
+    locations.reserve(side.getNumContactPoints());
     for (int i = 0; i < side.getNumContactPoints(); ++i) {
         const ContactPoint& point = side.getContactPoint(i);
         ContactLocation location;
         location.name = point.getName();
         location.load = loads[i];
-        calcHeightAndHorizontalSpeed(state, point.getParentFrame(),
-                point.get_location(), location.height,
+        Vec3 velocity(0);
+        calcContactKinematics(state, point.getParentFrame(),
+                point.get_location(), location.height, velocity,
                 location.horizontalSpeed);
         location.contactHeight = point.getDistanceThreshold();
         location.velocityThreshold = point.getVelocityThreshold();
         location.checksSliding = point.getContactCheckingMethod() ==
                                  ContactPoint::ContactCheckingMethod::Velocity;
+        location.normalVelocity = velocity[1];
+        location.tangentialPowerPerNormalForce =
+                mu * (shear[0] * velocity[0] + shear[1] * velocity[2]);
         locations.push_back(location);
     }
     return locations;
@@ -111,7 +120,8 @@ ContactSidePointActuator::getContactLocationInfo() const {
         const ContactPoint& point = side.getContactPoint(i);
         locations.push_back({point.getName(), 0, 0, 0,
                 point.getContactCheckingMethodName() == "velocity",
-                point.getDistanceThreshold(), point.getVelocityThreshold()});
+                point.getDistanceThreshold(), point.getVelocityThreshold(),
+                0, 0});
     }
     return locations;
 }

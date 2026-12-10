@@ -250,6 +250,12 @@ public:
             calcCenterOfPressure, SimTK::Stage::Velocity);
     OpenSim_DECLARE_OUTPUT(
             free_moment, SimTK::Vec3, calcFreeMoment, SimTK::Stage::Velocity);
+    /** Positive mechanical power delivered to the model (W), i.e.,
+    max(0, power). Integrating this over a trajectory measures any non-passive
+    ("active ground") work done by the actuator. (Net mechanical power is
+    inherited from Actuator's `power` output.) */
+    OpenSim_DECLARE_OUTPUT(positive_power, double, calcPositivePower,
+            SimTK::Stage::Velocity);
     /** Bounds [0, 1] of the 'normal_load' state variable (load dynamics
     only), used by Moco as the state's default bounds. */
     OpenSim_DECLARE_OUTPUT(statebounds_normal_load, SimTK::Vec2,
@@ -269,8 +275,10 @@ public:
     const ContactSide& getContactSide() const;
     void setContactSide(const ContactSide& side);
 
+#ifndef SWIG
     /** Lower and upper bounds of each control, in control order. */
     virtual std::vector<std::pair<double, double>> getControlBounds() const = 0;
+#endif
     /** A short description of each control, in control order (e.g.,
     "normal", "friction_x"). */
     virtual std::vector<std::string> getControlLabels() const = 0;
@@ -301,11 +309,13 @@ public:
     /** Whether the friction and free moment ratios have first-order
     dynamics (positive `shear_time_constant`). */
     bool hasShearDynamics() const { return get_shear_time_constant() > 0; }
+#ifndef SWIG
     /** Indices of the friction_x, friction_z and free_moment controls. */
     virtual std::array<int, 3> getShearControlIndices() const = 0;
     /** Names of the shear state variables, in the order of
     getShearControlIndices(). */
     static const std::array<std::string, 3>& getShearStateNames();
+#endif
     /** Friction ratios (x, z) and free moment ratio, each in [-1, 1]: the
     shear state variables with shear dynamics, otherwise the controls. */
     SimTK::Vec3 getShearRatios(const SimTK::State& state) const;
@@ -316,8 +326,9 @@ public:
         return {-1, 1};
     }
 
+#ifndef SWIG
     /** A location where load is applied, for contact complementarity
-    constraints. */
+    constraints and penalties. */
     struct ContactLocation {
         std::string name;       ///< E.g., the ContactPoint's name.
         double load;            ///< Normal load / maximum_normal_force (>= 0).
@@ -326,8 +337,14 @@ public:
         bool checksSliding;     ///< 'velocity' contact_checking_method.
         double contactHeight;   ///< Contact band (distance_threshold, m).
         double velocityThreshold; ///< velocity_threshold (m/s).
+        double normalVelocity;  ///< Vertical velocity v_y in Ground (m/s).
+        /** Tangential power per unit normal force (m/s):
+        mu * u_x * v_x + mu * u_z * v_z. Multiplying by `load` gives
+        (F_h . v_h) / maximum_normal_force; positive means friction pushes in
+        the direction of slip rather than resisting it. */
+        double tangentialPowerPerNormalForce;
     };
-    /** Load, height and horizontal speed of each location where this
+    /** Load, height and velocity diagnostics of each location where this
     actuator applies load (each ContactPoint for ContactSidePointActuator; the
     center of pressure for ContactSideWrenchActuator). The system must be
     realized to SimTK::Stage::Velocity. */
@@ -337,6 +354,7 @@ public:
     calcContactLocations() (loads, heights and speeds are zero); no state is
     needed. The contact_side socket must be connected. */
     virtual std::vector<ContactLocation> getContactLocationInfo() const = 0;
+#endif
 
     /** @name Ground reaction (system realized to SimTK::Stage::Velocity) */
     // @{
@@ -347,6 +365,12 @@ public:
 
     /** Power delivered to the model (W). */
     double getPower(const SimTK::State& state) const override;
+    /** Power delivered to the model (W), for the `power` output. */
+    double calcPower(const SimTK::State& state) const {
+        return getPower(state);
+    }
+    /** Positive power delivered to the model (W): max(0, getPower(state)). */
+    double calcPositivePower(const SimTK::State& state) const;
 
 protected:
     ContactSideActuator();
@@ -377,12 +401,12 @@ protected:
     /** Project a point in Ground onto the ground plane. */
     SimTK::Vec3 projectToGround(const SimTK::Vec3& pointInGround) const;
 
-    /** Height above the ground plane and horizontal speed of a material point
-    of `frame` at `pointInFrame`. The horizontal speed is smoothed near zero
-    so that it is differentiable. */
-    void calcHeightAndHorizontalSpeed(const SimTK::State& state,
+    /** Height above the ground plane, 3D velocity in Ground, and smoothed
+    horizontal speed of a material point of `frame` at `pointInFrame`. */
+    void calcContactKinematics(const SimTK::State& state,
             const PhysicalFrame& frame, const SimTK::Vec3& pointInFrame,
-            double& height, double& horizontalSpeed) const;
+            double& height, SimTK::Vec3& velocityInGround,
+            double& horizontalSpeed) const;
 
     void extendFinalizeFromProperties() override;
     void extendAddToSystem(SimTK::MultibodySystem& system) const override;

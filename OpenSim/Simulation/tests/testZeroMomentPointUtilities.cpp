@@ -514,7 +514,7 @@ TEST_CASE("createZMPExternalLoads") {
 
     ExternalLoads loads = createZMPExternalLoads(model, dataFile);
     REQUIRE(loads.getSize() == 1);
-    const ExternalForce& force = loads.get(0);
+    const ExternalForce& force = loads[0];
     CHECK(force.getName() == "right");
     CHECK(force.get_applied_to_body() == "foot");
     CHECK(force.get_force_expressed_in_body() == "ground");

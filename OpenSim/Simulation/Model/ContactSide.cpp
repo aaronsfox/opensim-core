@@ -222,12 +222,29 @@ double ContactSide::getGroundHeight() const {
 void ContactSide::extendFinalizeFromProperties() {
     Super::extendFinalizeFromProperties();
 
-    OPENSIM_THROW_IF_FRMOBJ(getNumContactPoints() == 0, InvalidPropertyValue,
+    const int n = getNumContactPoints();
+    OPENSIM_THROW_IF_FRMOBJ(n == 0, InvalidPropertyValue,
             getProperty_contact_points().getName(),
             "Expected at least one ContactPoint, but none were provided.");
 
+    for (int i = 0; i < n; ++i) {
+        const std::string& name = get_contact_points(i).getName();
+        OPENSIM_THROW_IF_FRMOBJ(name.empty(), InvalidPropertyValue,
+                getProperty_contact_points().getName(),
+                std::format("ContactPoint at index {} has an empty name.", i));
+        for (int j = i + 1; j < n; ++j) {
+            OPENSIM_THROW_IF_FRMOBJ(name == get_contact_points(j).getName(),
+                    InvalidPropertyValue,
+                    getProperty_contact_points().getName(),
+                    std::format("Duplicate ContactPoint name '{}'. "
+                                "ContactPoint names must be unique within a "
+                                "ContactSide.",
+                            name));
+        }
+    }
+
     const double duration = get_minimum_contact_duration();
-    OPENSIM_THROW_IF_FRMOBJ(duration != -1 && duration <= 0,
+    OPENSIM_THROW_IF_FRMOBJ(duration != -1 && !(duration > 0),
             InvalidPropertyValue,
             getProperty_minimum_contact_duration().getName(),
             std::format("Expected minimum_contact_duration to be -1 (unused) "

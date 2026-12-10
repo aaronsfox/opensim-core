@@ -95,9 +95,13 @@ public:
     explicit ContactSideWrenchActuator(const ContactSide& side);
 
     int numControls() const override { return 6; }
+#ifndef SWIG
     std::vector<std::pair<double, double>> getControlBounds() const override;
+#endif
     std::vector<std::string> getControlLabels() const override;
+#ifndef SWIG
     std::array<int, 3> getShearControlIndices() const override;
+#endif
 
     /** The center of pressure material point in the contact body frame, for
     the given fore-aft and medio-lateral controls (each 0 to 1). */
@@ -108,11 +112,13 @@ public:
     realized to SimTK::Stage::Velocity. */
     double calcCenterOfPressureGate(const SimTK::State& state) const;
 
+#ifndef SWIG
     /** One location, "center_of_pressure": the center of pressure material
     point, with load \f$ g(\mathbf{c})\, u_n \f$. */
     std::vector<ContactLocation> calcContactLocations(
             const SimTK::State& state) const override;
     std::vector<ContactLocation> getContactLocationInfo() const override;
+#endif
 
 protected:
     void calcLoads(const SimTK::State& state, std::vector<PointLoad>& loads,

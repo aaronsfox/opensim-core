@@ -164,6 +164,22 @@ void ZeroMomentPointEstimator::extendFinalizeFromProperties() {
             getProperty_contact_sides().getName(),
             std::format("Expected 1 or 2 ContactSides, but got {}.", n));
 
+    for (int i = 0; i < n; ++i) {
+        const std::string& name = get_contact_sides(i).getName();
+        OPENSIM_THROW_IF_FRMOBJ(name.empty(), InvalidPropertyValue,
+                getProperty_contact_sides().getName(),
+                std::format("ContactSide at index {} has an empty name.", i));
+        for (int j = i + 1; j < n; ++j) {
+            OPENSIM_THROW_IF_FRMOBJ(name == get_contact_sides(j).getName(),
+                    InvalidPropertyValue,
+                    getProperty_contact_sides().getName(),
+                    std::format("Duplicate ContactSide name '{}'. "
+                                "ContactSide names are used as output channel "
+                                "names and must be unique.",
+                            name));
+        }
+    }
+
     OPENSIM_THROW_IF_FRMOBJ(get_contact_force_threshold() < 0.0,
             InvalidPropertyValue,
             getProperty_contact_force_threshold().getName(),

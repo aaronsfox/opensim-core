@@ -167,6 +167,16 @@ public:
         set_complementarity_tolerance(tolerance);
     }
 
+    /** Enforce an isotropic friction cone u_x^2 + u_z^2 <= 1 (instead of the
+    default friction pyramid |u_x| <= 1, |u_z| <= 1) for each
+    ContactSideActuator acting on a constrained point's ContactSide. */
+    void setEnforceFrictionCone(bool enforce) {
+        set_enforce_friction_cone(enforce);
+    }
+    bool getEnforceFrictionCone() const {
+        return get_enforce_friction_cone();
+    }
+
 protected:
     void initializeOnModelImpl(
             const Model& model, const MocoProblemInfo&) const override;
@@ -193,6 +203,10 @@ private:
             "Relaxation of load * (height - distance_threshold) <= tolerance "
             "(load as a fraction of maximum_normal_force, height in m). "
             "Default 3e-4.");
+    OpenSim_DECLARE_PROPERTY(enforce_friction_cone, bool,
+            "Enforce an isotropic friction cone (u_x^2 + u_z^2 <= 1) for "
+            "each ContactSideActuator acting on the constrained points' "
+            "sides. Default false.");
 
     void constructProperties();
 

@@ -23,6 +23,7 @@
 
 #include "MocoContactPenaltyGoal.h"
 
+#include <algorithm>
 #include <cmath>
 #include <format>
 
@@ -49,24 +50,39 @@ void MocoContactPenaltyGoal::constructProperties() {
     constructProperty_height_scale(0.01);
     constructProperty_speed_scale(0.1);
     constructProperty_height_smoothing(0.001);
+    constructProperty_speed_smoothing(0.005);
+    constructProperty_tangential_power_weight(0.0);
+    constructProperty_normal_power_weight(0.0);
 }
 
 void MocoContactPenaltyGoal::initializeOnModelImpl(const Model& model) const {
-    OPENSIM_THROW_IF_FRMOBJ(get_height_weight() < 0 || get_sliding_weight() < 0,
+    OPENSIM_THROW_IF_FRMOBJ(get_height_weight() < 0 ||
+                                    get_sliding_weight() < 0 ||
+                                    get_tangential_power_weight() < 0 ||
+                                    get_normal_power_weight() < 0,
             Exception,
-            "Expected non-negative height_weight and sliding_weight.");
+            "Expected non-negative height_weight, sliding_weight, "
+            "tangential_power_weight and normal_power_weight.");
     OPENSIM_THROW_IF_FRMOBJ(!(get_height_scale() > 0) ||
                                     !(get_speed_scale() > 0) ||
-                                    !(get_height_smoothing() > 0),
+                                    !(get_height_smoothing() > 0) ||
+                                    !(get_speed_smoothing() > 0),
             Exception,
-            "Expected positive height_scale, speed_scale and "
-            "height_smoothing.");
+            "Expected positive height_scale, speed_scale, height_smoothing "
+            "and speed_smoothing.");
 
     m_actuators.clear();
+    auto addUnique = [&](const ContactSideActuator& actuator) {
+        const bool exists = std::any_of(m_actuators.begin(), m_actuators.end(),
+                [&](const auto& existing) {
+                    return existing.get() == &actuator;
+                });
+        if (!exists) m_actuators.emplace_back(&actuator);
+    };
     if (getProperty_actuator_paths().empty()) {
         for (const auto& actuator :
                 model.getComponentList<ContactSideActuator>()) {
-            m_actuators.emplace_back(&actuator);
+            addUnique(actuator);
         }
     }
     for (int i = 0; i < getProperty_actuator_paths().size(); ++i) {
@@ -74,8 +90,7 @@ void MocoContactPenaltyGoal::initializeOnModelImpl(const Model& model) const {
         OPENSIM_THROW_IF_FRMOBJ(!model.hasComponent<ContactSideActuator>(path),
                 Exception,
                 std::format("No ContactSideActuator at '{}'.", path));
-        m_actuators.emplace_back(
-                &model.getComponent<ContactSideActuator>(path));
+        addUnique(model.getComponent<ContactSideActuator>(path));
     }
     OPENSIM_THROW_IF_FRMOBJ(m_actuators.empty(), Exception,
             "Expected at least one ContactSideActuator, but found none.");
@@ -88,7 +103,12 @@ void MocoContactPenaltyGoal::calcIntegrandImpl(
         const IntegrandInput& input, SimTK::Real& integrand) const {
     const double heightWeight = get_height_weight() / get_height_scale();
     const double slidingWeight = get_sliding_weight() / get_speed_scale();
-    const double smoothing = get_height_smoothing();
+    const double tangentialPowerWeight =
+            get_tangential_power_weight() / get_speed_scale();
+    const double normalPowerWeight =
+            get_normal_power_weight() / get_speed_scale();
+    const double heightSmoothing = get_height_smoothing();
+    const double speedSmoothing = get_speed_smoothing();
     // The model's controls (and so the loads) are computed when realizing to
     // Velocity.
     getModel().realizeVelocity(input.state);
@@ -98,9 +118,22 @@ void MocoContactPenaltyGoal::calcIntegrandImpl(
                 actuator->calcContactLocations(input.state)) {
             double penalty = heightWeight *
                              softplus(location.height - location.contactHeight,
-                                     smoothing);
-            if (location.checksSliding) {
-                penalty += slidingWeight * location.horizontalSpeed;
+                                     heightSmoothing);
+            if (location.checksSliding && slidingWeight > 0) {
+                penalty +=
+                        slidingWeight *
+                        softplus(location.horizontalSpeed -
+                                         location.velocityThreshold,
+                                speedSmoothing);
+            }
+            if (tangentialPowerWeight > 0) {
+                penalty += tangentialPowerWeight *
+                           softplus(location.tangentialPowerPerNormalForce,
+                                   speedSmoothing);
+            }
+            if (normalPowerWeight > 0) {
+                penalty += normalPowerWeight *
+                           softplus(location.normalVelocity, speedSmoothing);
             }
             integrand += location.load * penalty;
         }
@@ -120,6 +153,8 @@ void MocoContactPenaltyGoal::printDescriptionImpl() const {
         if (!names.empty()) names += ", ";
         names += actuator->getName();
     }
-    log_info("        actuators: {}; height weight {}, sliding weight {}",
-            names, get_height_weight(), get_sliding_weight());
+    log_info("        actuators: {}; height weight {}, sliding weight {}, "
+             "tangential power weight {}, normal power weight {}",
+            names, get_height_weight(), get_sliding_weight(),
+            get_tangential_power_weight(), get_normal_power_weight());
 }

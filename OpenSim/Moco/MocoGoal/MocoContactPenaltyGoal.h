@@ -81,6 +81,12 @@ public:
     }
     void setHeightWeight(double weight) { set_height_weight(weight); }
     void setSlidingWeight(double weight) { set_sliding_weight(weight); }
+    void setTangentialPowerWeight(double weight) {
+        set_tangential_power_weight(weight);
+    }
+    void setNormalPowerWeight(double weight) {
+        set_normal_power_weight(weight);
+    }
 
 protected:
     void initializeOnModelImpl(const Model& model) const override;
@@ -106,6 +112,19 @@ private:
     OpenSim_DECLARE_PROPERTY(height_smoothing, double,
             "Smoothing width s (m) of the smooth max(height - band, 0). "
             "Default 0.001 m.");
+    OpenSim_DECLARE_PROPERTY(speed_smoothing, double,
+            "Smoothing width s (m/s) of the smooth max for sliding "
+            "(horizontalSpeed - velocity_threshold) and passivity power "
+            "penalties. Default 0.005 m/s.");
+    OpenSim_DECLARE_PROPERTY(tangential_power_weight, double,
+            "Weight of the passivity term penalizing positive tangential "
+            "power (friction pushing in the direction of slip rather than "
+            "resisting it): load * softplus(mu * (u_x * v_x + u_z * v_z)) / "
+            "speed_scale. Default 0.");
+    OpenSim_DECLARE_PROPERTY(normal_power_weight, double,
+            "Weight of the passivity term penalizing positive normal power "
+            "(ground pushing an upward-moving point inside the contact band): "
+            "load * softplus(v_y) / speed_scale. Default 0.");
 
     void constructProperties();
 

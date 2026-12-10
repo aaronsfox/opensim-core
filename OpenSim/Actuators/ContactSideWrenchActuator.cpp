@@ -112,16 +112,22 @@ std::vector<ContactSideActuator::ContactLocation>
 ContactSideWrenchActuator::calcContactLocations(
         const SimTK::State& state) const {
     const SimTK::Vector controls = getControls(state);
+    const double mu = get_friction_coefficient();
+    const Vec3 shear = getShearRatios(state);
     ContactLocation location;
     location.name = "center_of_pressure";
     location.load = calcCenterOfPressureGate(state) * getNormalLoad(state);
-    calcHeightAndHorizontalSpeed(state, getContactSide().getContactBody(),
+    Vec3 velocity(0);
+    calcContactKinematics(state, getContactSide().getContactBody(),
             calcCenterOfPressureInBody(controls[3], controls[4]),
-            location.height, location.horizontalSpeed);
+            location.height, velocity, location.horizontalSpeed);
     location.checksSliding =
             m_method == ContactPoint::ContactCheckingMethod::Velocity;
     location.contactHeight = m_distanceThreshold;
     location.velocityThreshold = m_velocityThreshold;
+    location.normalVelocity = velocity[1];
+    location.tangentialPowerPerNormalForce =
+            mu * (shear[0] * velocity[0] + shear[1] * velocity[2]);
     return {location};
 }
 
@@ -133,7 +139,7 @@ ContactSideWrenchActuator::getContactLocationInfo() const {
             side.getContactPoint(0).getContactCheckingMethodName() ==
                     "velocity";
     return {{"center_of_pressure", 0, 0, 0, sliding, m_distanceThreshold,
-            m_velocityThreshold}};
+            m_velocityThreshold, 0, 0}};
 }
 
 std::array<int, 3> ContactSideWrenchActuator::getShearControlIndices() const {

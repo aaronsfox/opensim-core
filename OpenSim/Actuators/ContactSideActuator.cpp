@@ -67,20 +67,45 @@ void ContactSideActuator::setContactSide(const ContactSide& side) {
 void ContactSideActuator::extendFinalizeFromProperties() {
     Super::extendFinalizeFromProperties();
     auto checkPositive = [&](const AbstractProperty& property, double value) {
-        OPENSIM_THROW_IF_FRMOBJ(!(value > 0), InvalidPropertyValue,
-                property.getName(),
-                std::format("Expected a positive value, but got {}.", value));
+        OPENSIM_THROW_IF_FRMOBJ(!(value > 0) || !SimTK::isFinite(value),
+                InvalidPropertyValue, property.getName(),
+                std::format("Expected a positive finite value, but got {}.",
+                        value));
+    };
+    auto checkOptionalPositive = [&](const AbstractProperty& property,
+                                         double value) {
+        OPENSIM_THROW_IF_FRMOBJ(
+                value != -1 && (!(value > 0) || !SimTK::isFinite(value)),
+                InvalidPropertyValue, property.getName(),
+                std::format("Expected -1 (unused) or a positive finite value, "
+                            "but got {}.",
+                        value));
     };
     checkPositive(
             getProperty_maximum_normal_force(), get_maximum_normal_force());
     checkPositive(getProperty_distance_smoothing(), get_distance_smoothing());
     checkPositive(getProperty_velocity_smoothing(), get_velocity_smoothing());
-    OPENSIM_THROW_IF_FRMOBJ(get_friction_coefficient() < 0,
+    OPENSIM_THROW_IF_FRMOBJ(
+            !(get_friction_coefficient() >= 0) ||
+                    !SimTK::isFinite(get_friction_coefficient()),
             InvalidPropertyValue, getProperty_friction_coefficient().getName(),
-            "Expected a non-negative value.");
-    OPENSIM_THROW_IF_FRMOBJ(get_free_moment_radius() < 0, InvalidPropertyValue,
-            getProperty_free_moment_radius().getName(),
-            "Expected a non-negative value.");
+            "Expected a non-negative finite value.");
+    OPENSIM_THROW_IF_FRMOBJ(
+            !(get_free_moment_radius() >= 0) ||
+                    !SimTK::isFinite(get_free_moment_radius()),
+            InvalidPropertyValue, getProperty_free_moment_radius().getName(),
+            "Expected a non-negative finite value.");
+    checkOptionalPositive(
+            getProperty_load_time_constant(), get_load_time_constant());
+    checkOptionalPositive(getProperty_load_release_time_constant(),
+            get_load_release_time_constant());
+    checkOptionalPositive(
+            getProperty_shear_time_constant(), get_shear_time_constant());
+    if (get_load_release_time_constant() > 0 && !hasLoadDynamics()) {
+        log_warn("ContactSideActuator '{}': load_release_time_constant is "
+                 "ignored unless load_time_constant is positive.",
+                getName());
+    }
     const std::string& enforcement = get_contact_enforcement();
     OPENSIM_THROW_IF_FRMOBJ(
             enforcement != "constraint" && enforcement != "gate",
@@ -193,16 +218,16 @@ Vec3 ContactSideActuator::projectToGround(const Vec3& pointInGround) const {
             pointInGround[2]};
 }
 
-void ContactSideActuator::calcHeightAndHorizontalSpeed(
-        const SimTK::State& state, const PhysicalFrame& frame,
-        const Vec3& pointInFrame, double& height,
-        double& horizontalSpeed) const {
+void ContactSideActuator::calcContactKinematics(const SimTK::State& state,
+        const PhysicalFrame& frame, const Vec3& pointInFrame, double& height,
+        Vec3& velocityInGround, double& horizontalSpeed) const {
     height = frame.findStationLocationInGround(state, pointInFrame)[1] -
              getContactSide().getGroundHeight();
-    Vec3 velocity = frame.findStationVelocityInGround(state, pointInFrame);
-    velocity[1] = 0;
+    velocityInGround = frame.findStationVelocityInGround(state, pointInFrame);
+    const double vx = velocityInGround[0];
+    const double vz = velocityInGround[2];
     horizontalSpeed =
-            std::sqrt(velocity.normSqr() + speedSmoothing * speedSmoothing);
+            std::sqrt(vx * vx + vz * vz + speedSmoothing * speedSmoothing);
 }
 
 double ContactSideActuator::calcGate(const SimTK::State& state,
@@ -310,4 +335,9 @@ double ContactSideActuator::getPower(const SimTK::State& state) const {
     const PhysicalFrame& body = getContactSide().getContactBody();
     power += ~freeMoment * body.getVelocityInGround(state)[0];
     return power;
+}
+
+double ContactSideActuator::calcPositivePower(
+        const SimTK::State& state) const {
+    return std::max(0.0, getPower(state));
 }

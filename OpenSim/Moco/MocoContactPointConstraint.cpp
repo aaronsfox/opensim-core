@@ -43,6 +43,7 @@ void MocoContactPointConstraint::constructProperties() {
     constructProperty_penetration_tolerance(0.0);
     constructProperty_enforce_contact_complementarity(false);
     constructProperty_complementarity_tolerance(3e-4);
+    constructProperty_enforce_friction_cone(false);
 }
 
 void MocoContactPointConstraint::initializeOnModelImpl(
@@ -94,14 +95,17 @@ void MocoContactPointConstraint::initializeOnModelImpl(
     std::vector<std::string> suffixes;
     for (const auto& point : m_points) suffixes.push_back(point->getName());
 
-    // Complementarity: for each ContactSideActuator on a side of a
-    // constrained point, load * (height - band) <= epsilon at each contact
-    // location. (Sliding is penalized by MocoContactPenaltyGoal instead.)
+    // Collect ContactSideActuators acting on constrained sides when
+    // complementarity and/or friction cone constraints are requested.
     m_actuators.clear();
-    if (get_enforce_contact_complementarity()) {
-        OPENSIM_THROW_IF_FRMOBJ(!(get_complementarity_tolerance() > 0),
-                Exception,
-                "Expected complementarity_tolerance to be positive.");
+    const bool enforceComplementarity = get_enforce_contact_complementarity();
+    const bool enforceFrictionCone = get_enforce_friction_cone();
+    if (enforceComplementarity || enforceFrictionCone) {
+        if (enforceComplementarity) {
+            OPENSIM_THROW_IF_FRMOBJ(!(get_complementarity_tolerance() > 0),
+                    Exception,
+                    "Expected complementarity_tolerance to be positive.");
+        }
         for (const auto& actuator :
                 model.getComponentList<ContactSideActuator>()) {
             const ContactSide& side = actuator.getContactSide();
@@ -111,33 +115,41 @@ void MocoContactPointConstraint::initializeOnModelImpl(
                     });
             if (!constrained) continue;
             m_actuators.emplace_back(&actuator);
-            for (const auto& location : actuator.getContactLocationInfo()) {
-                const std::string prefix =
-                        actuator.getName() + "_" + location.name;
-                bounds.emplace_back(
-                        -SimTK::Infinity, get_complementarity_tolerance());
-                suffixes.push_back(prefix + "_height");
+            if (enforceComplementarity) {
+                for (const auto& location : actuator.getContactLocationInfo()) {
+                    const std::string prefix =
+                            actuator.getName() + "_" + location.name;
+                    bounds.emplace_back(
+                            -SimTK::Infinity, get_complementarity_tolerance());
+                    suffixes.push_back(prefix + "_height");
+                }
+            }
+            if (enforceFrictionCone) {
+                bounds.emplace_back(-SimTK::Infinity, 1.0);
+                suffixes.push_back(actuator.getName() + "_friction_cone");
             }
         }
         OPENSIM_THROW_IF_FRMOBJ(m_actuators.empty(), Exception,
-                "enforce_contact_complementarity is true, but no "
-                "ContactSideActuator acts on the constrained ContactPoints' "
-                "sides.");
-        for (const auto& actuator : m_actuators) {
-            if (actuator->usesGate()) {
-                log_warn(
-                        "MocoContactPointConstraint '{}': ContactSideActuator "
-                        "'{}' uses 'gate' contact_enforcement; complementarity "
-                        "is usually used with 'constraint' enforcement.",
-                        getName(), actuator->getName());
-            } else if (dynamic_cast<const ContactSideWrenchActuator*>(
-                               actuator.get())) {
-                log_warn("MocoContactPointConstraint '{}': complementarity "
-                         "rarely converges for ContactSideWrenchActuator "
-                         "'{}'; use its 'gate' contact_enforcement (with a "
-                         "guess near the ground) or "
-                         "ContactSidePointActuator.",
-                        getName(), actuator->getName());
+                "enforce_contact_complementarity or enforce_friction_cone is "
+                "true, but no ContactSideActuator acts on the constrained "
+                "ContactPoints' sides.");
+        if (enforceComplementarity) {
+            for (const auto& actuator : m_actuators) {
+                if (actuator->usesGate()) {
+                    log_warn("MocoContactPointConstraint '{}': "
+                             "ContactSideActuator '{}' uses 'gate' "
+                             "contact_enforcement; complementarity is usually "
+                             "used with 'constraint' enforcement.",
+                            getName(), actuator->getName());
+                } else if (dynamic_cast<const ContactSideWrenchActuator*>(
+                                   actuator.get())) {
+                    log_warn("MocoContactPointConstraint '{}': "
+                             "complementarity rarely converges for "
+                             "ContactSideWrenchActuator '{}'; use its 'gate' "
+                             "contact_enforcement (with a guess near the "
+                             "ground) or ContactSidePointActuator.",
+                            getName(), actuator->getName());
+                }
             }
         }
     }
@@ -159,13 +171,22 @@ void MocoContactPointConstraint::calcPathConstraintErrorsImpl(
     }
     if (m_actuators.empty()) return;
 
-    // Loads depend on the controls.
+    // Loads and shear ratios depend on controls/velocity.
     getModel().realizeVelocity(state);
+    const bool enforceComplementarity = get_enforce_contact_complementarity();
+    const bool enforceFrictionCone = get_enforce_friction_cone();
     for (const auto& actuator : m_actuators) {
-        for (const auto& location : actuator->calcContactLocations(state)) {
-            // Load is only allowed within the contact band.
-            errors[index++] =
-                    location.load * (location.height - location.contactHeight);
+        if (enforceComplementarity) {
+            for (const auto& location :
+                    actuator->calcContactLocations(state)) {
+                // Load is only allowed within the contact band.
+                errors[index++] = location.load *
+                                  (location.height - location.contactHeight);
+            }
+        }
+        if (enforceFrictionCone) {
+            const SimTK::Vec3 shear = actuator->getShearRatios(state);
+            errors[index++] = shear[0] * shear[0] + shear[1] * shear[1];
         }
     }
 }
@@ -179,13 +200,19 @@ void MocoContactPointConstraint::printDescriptionImpl() const {
     log_info("        contact points: {}", names.empty() ? "(all)" : names);
     log_info(
             "        penetration tolerance: {} m", get_penetration_tolerance());
-    if (get_enforce_contact_complementarity()) {
+    if (get_enforce_contact_complementarity() || get_enforce_friction_cone()) {
         std::string actuators;
         for (const auto& actuator : m_actuators) {
             if (!actuators.empty()) actuators += ", ";
             actuators += actuator->getName();
         }
-        log_info("        contact complementarity: actuators {}; tolerance {}",
-                actuators, get_complementarity_tolerance());
+        if (get_enforce_contact_complementarity()) {
+            log_info("        contact complementarity: actuators {}; tolerance "
+                     "{}",
+                    actuators, get_complementarity_tolerance());
+        }
+        if (get_enforce_friction_cone()) {
+            log_info("        friction cone: actuators {}", actuators);
+        }
     }
 }
