@@ -169,7 +169,8 @@ def _collect_acl_metrics(
             metrics[f"Peak {knee_flex_coord} (deg)"] = float(np.rad2deg(np.max(np.abs(vals))))
             break
 
-    metrics["Objective value"] = float(solution.getObjective())
+    if hasattr(solution, "getObjective"):
+        metrics["Objective value"] = float(solution.getObjective())
     return metrics
 
 
