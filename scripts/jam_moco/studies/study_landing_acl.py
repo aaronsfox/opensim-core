@@ -165,7 +165,7 @@ def _collect_acl_metrics(
     for sname in state_names:
         if sname.endswith(f"/{knee_flex_coord}/value"):
             v = solution.getState(sname)
-            vals = np.array([v.get(i) for i in range(v.size())], dtype=np.float64)
+            vals = np.array([float(v[i]) for i in range(v.size())], dtype=np.float64)
             metrics[f"Peak {knee_flex_coord} (deg)"] = float(np.rad2deg(np.max(np.abs(vals))))
             break
 

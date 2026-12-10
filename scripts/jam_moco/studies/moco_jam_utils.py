@@ -704,7 +704,7 @@ def extract_scalar_outputs(
     results: dict[str, np.ndarray] = {}
     for col_idx, lbl in enumerate(labels):
         col = table.getDependentColumnAtIndex(col_idx)
-        results[lbl] = np.array([col.get(r) for r in range(col.size())], dtype=np.float64)
+        results[lbl] = np.array([float(col[r]) for r in range(col.size())], dtype=np.float64)
     return times, results
 
 
