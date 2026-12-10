@@ -686,7 +686,9 @@ def extract_scalar_outputs(
 
     path_vec = osim.StdVectorString()
     for p in output_paths:
-        path_vec.append(p)
+        # analyzeMocoTrajectory interprets strings as regex; escape literal '|'
+        regex_p = p.replace("|", r"\|") if r"\|" not in p else p
+        path_vec.append(regex_p)
 
     if hasattr(osim, "analyzeMocoTrajectory"):
         table = osim.analyzeMocoTrajectory(model, trajectory, path_vec)
