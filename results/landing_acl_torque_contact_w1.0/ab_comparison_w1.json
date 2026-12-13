@@ -1,0 +1,155 @@
+{
+  "title": "Single-Leg Landing A/B Comparison (w_acl = 1)",
+  "metrics": {
+    "ACLpl1 peak force (N)": {
+      "baseline": 141.37424781822233,
+      "minimized": 0.6605759263596771,
+      "delta_pct": -99.53274663769739
+    },
+    "ACLpl1 peak strain (-)": {
+      "baseline": 0.2324566080219738,
+      "minimized": 0.002581025553870449,
+      "delta_pct": -98.8896742592857
+    },
+    "ACLpl2 peak force (N)": {
+      "baseline": 109.08085012291573,
+      "minimized": 1.11584454100191e-14,
+      "delta_pct": -99.99999999999908
+    },
+    "ACLpl2 peak strain (-)": {
+      "baseline": 0.19309807808377524,
+      "minimized": -0.031760260916186916,
+      "delta_pct": -116.4477353841105
+    },
+    "ACLpl3 peak force (N)": {
+      "baseline": 70.986549898445,
+      "minimized": 5.821630312192734e-14,
+      "delta_pct": -99.99999999999851
+    },
+    "ACLpl3 peak strain (-)": {
+      "baseline": 0.14655727662111706,
+      "minimized": -0.030108092400377467,
+      "delta_pct": -120.54356705672697
+    },
+    "ACLpl4 peak force (N)": {
+      "baseline": 32.29544703021725,
+      "minimized": 0.0011477279102965587,
+      "delta_pct": -99.9964461618685
+    },
+    "ACLpl4 peak strain (-)": {
+      "baseline": 0.0971945429805546,
+      "minimized": -0.00640184283296866,
+      "delta_pct": -106.5866278451287
+    },
+    "ACLpl5 peak force (N)": {
+      "baseline": 98.65329377893585,
+      "minimized": 0.7337989601447118,
+      "delta_pct": -99.25618402382995
+    },
+    "ACLpl5 peak strain (-)": {
+      "baseline": 0.18029924134466602,
+      "minimized": 0.004484897546333696,
+      "delta_pct": -97.512525558144
+    },
+    "ACLpl6 peak force (N)": {
+      "baseline": 79.34471712988362,
+      "minimized": 0.0,
+      "delta_pct": -99.99999999999875
+    },
+    "ACLpl6 peak strain (-)": {
+      "baseline": 0.1567464711523438,
+      "minimized": -0.051165000538424966,
+      "delta_pct": -132.64188352117392
+    },
+    "ACLam1 peak force (N)": {
+      "baseline": 10.133788358945603,
+      "minimized": 0.0,
+      "delta_pct": -99.99999999999014
+    },
+    "ACLam1 peak strain (-)": {
+      "baseline": 0.05444954562666438,
+      "minimized": -0.044620457792520773,
+      "delta_pct": -181.9482647231684
+    },
+    "ACLam2 peak force (N)": {
+      "baseline": 66.80232103763844,
+      "minimized": 5.489458783297847e-11,
+      "delta_pct": -99.99999999991634
+    },
+    "ACLam2 peak strain (-)": {
+      "baseline": 0.14145880146695847,
+      "minimized": -0.023259093650815566,
+      "delta_pct": -116.44230928613088
+    },
+    "ACLam3 peak force (N)": {
+      "baseline": 36.817054444670255,
+      "minimized": 0.0,
+      "delta_pct": -99.99999999999729
+    },
+    "ACLam3 peak strain (-)": {
+      "baseline": 0.10384653690423443,
+      "minimized": -0.05491842906619501,
+      "delta_pct": -152.88421809897332
+    },
+    "ACLam4 peak force (N)": {
+      "baseline": 10.748788920911359,
+      "minimized": 0.0,
+      "delta_pct": -99.99999999999069
+    },
+    "ACLam4 peak strain (-)": {
+      "baseline": 0.05606971412490491,
+      "minimized": -0.04386187605395024,
+      "delta_pct": -178.2273937663711
+    },
+    "ACLam5 peak force (N)": {
+      "baseline": 8.629310130587873,
+      "minimized": 0.0,
+      "delta_pct": -99.99999999998842
+    },
+    "ACLam5 peak strain (-)": {
+      "baseline": 0.050241828255093504,
+      "minimized": -0.06479314402336339,
+      "delta_pct": -228.962552262427
+    },
+    "ACLam6 peak force (N)": {
+      "baseline": 14.171518788060908,
+      "minimized": 0.0,
+      "delta_pct": -99.99999999999294
+    },
+    "ACLam6 peak strain (-)": {
+      "baseline": 0.06438899756923223,
+      "minimized": -0.08227659610417204,
+      "delta_pct": -227.78052028753655
+    },
+    "Combined ACL peak force (N)": {
+      "baseline": 632.368470734035,
+      "minimized": 0.7349466880550666,
+      "delta_pct": -99.88377872679152
+    },
+    "Combined ACL mean force (N)": {
+      "baseline": 78.7768857648023,
+      "minimized": 0.04382393834883872,
+      "delta_pct": -99.9443695470767
+    },
+    "Peak knee_flex_r (deg)": {
+      "baseline": 86.39603791623918,
+      "minimized": 89.15792463360188,
+      "delta_pct": 3.196774741036519
+    },
+    "Peak Right vertical GRF (N)": {
+      "baseline": 520.3507429628156,
+      "minimized": 648.4997331761124,
+      "delta_pct": 24.627425240834924
+    },
+    "Peak Left vertical GRF (N)": {
+      "baseline": 422.7213130733456,
+      "minimized": 547.2552918597094,
+      "delta_pct": 29.46006622683721
+    },
+    "Objective value": {
+      "baseline": 3.3383100560507195,
+      "minimized": 0.19064974671508828,
+      "delta_pct": -94.28903416653954
+    }
+  }
+}

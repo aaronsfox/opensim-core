@@ -1,0 +1,399 @@
+[2026-12-09 20:09:07.905] [info] Updating Model file from 40000 to latest format...
+[2026-12-09 20:09:07.966] [info] Loaded model lenhart2015 from file /work/models/lenhart2015/lenhart2015.osim
+[2026-12-09 20:09:11.083] [info] Processing subject AB05_scale...
+[2026-12-09 20:09:11.084] [info] Step 1: Loading generic model
+[2026-12-09 20:09:11.155] [info] Loaded model lenhart2015 from file /work/data/scherpereel_ab05/lenhart2015_scherpereel_markers.osim
+[2026-12-09 20:09:13.782] [info] Step 2: Scaling generic model
+[2026-12-09 20:09:13.833] [info] Loaded marker file /work/data/scherpereel_ab05/static_3_fixed.trc (35 markers, 616 frames)
+[2026-12-09 20:09:13.833] [info] Measurement 'pelvis'
+[2026-12-09 20:09:13.833] [info] 	pair 0 (RASI, LASI): model = 0.2553384029087673, experimental = 0.277061830070882
+[2026-12-09 20:09:13.833] [info] 	pair 1 (RASI, RPSI): model = 0.25611507179391063, experimental = 0.20011145038860867
+[2026-12-09 20:09:13.833] [info] 	pair 2 (LASI, LPSI): model = 0.2499186067502778, experimental = 0.2010684156942252
+[2026-12-09 20:09:13.833] [info] 	overall scale factor = 0.8903155830439963
+[2026-12-09 20:09:13.833] [info] Measurement 'torso'
+[2026-12-09 20:09:13.833] [info] 	pair 0 (RPSI, C7): model = 0.4627862127275794, experimental = 0.49624501506803925
+[2026-12-09 20:09:13.833] [info] 	pair 1 (LPSI, C7): model = 0.4545163023533279, experimental = 0.5133366970925541
+[2026-12-09 20:09:13.833] [info] 	pair 2 (LASI, LSHO): model = 0.4755754420561255, experimental = 0.5370095955688119
+[2026-12-09 20:09:13.833] [info] 	overall scale factor = 1.1102967831094979
+[2026-12-09 20:09:13.833] [info] Measurement 'femur_r'
+[2026-12-09 20:09:13.833] [info] 	pair 0 (RASI, RKNE): model = 0.4650414893116711, experimental = 0.5047210862546349
+[2026-12-09 20:09:13.833] [info] 	pair 1 (RGTR, RKNE): model = 0.35857163858844165, experimental = 0.4131738972739884
+[2026-12-09 20:09:13.833] [info] 	overall scale factor = 1.1188009898798514
+[2026-12-09 20:09:13.833] [info] Measurement 'femur_l'
+[2026-12-09 20:09:13.833] [info] 	pair 0 (LASI, LKNE): model = 0.4685409041827637, experimental = 0.4961685489743773
+[2026-12-09 20:09:13.833] [info] 	pair 1 (LGTR, LKNE): model = 0.3636237891007682, experimental = 0.3881627884429715
+[2026-12-09 20:09:13.833] [info] 	overall scale factor = 1.0632249300333383
+[2026-12-09 20:09:13.833] [info] Measurement 'tibia_r'
+[2026-12-09 20:09:13.833] [info] 	pair 0 (RKNE, RANK): model = 0.4044922850162193, experimental = 0.4377901471827169
+[2026-12-09 20:09:13.833] [info] 	pair 1 (RMKNE, RMANK): model = 0.40398620535713314, experimental = 0.417543147739596
+[2026-12-09 20:09:13.833] [info] 	overall scale factor = 1.0579390377431266
+[2026-12-09 20:09:13.833] [info] Measurement 'tibia_l'
+[2026-12-09 20:09:13.833] [info] 	pair 0 (LKNE, LANK): model = 0.39171006413869813, experimental = 0.4285492302713255
+[2026-12-09 20:09:13.833] [info] 	pair 1 (LMKNE, LMANK): model = 0.3916993062773994, experimental = 0.4095506293555002
+[2026-12-09 20:09:13.833] [info] 	overall scale factor = 1.0698105365383883
+[2026-12-09 20:09:13.833] [info] Measurement 'foot_r'
+[2026-12-09 20:09:13.833] [info] 	pair 0 (RCAL, RMT5): model = 0.21233843269648572, experimental = 0.21264676792560336
+[2026-12-09 20:09:13.833] [info] 	pair 1 (RCAL, RMT1): model = 0.2184048076393924, experimental = 0.2217633934786889
+[2026-12-09 20:09:13.833] [info] 	overall scale factor = 1.0084149475713087
+[2026-12-09 20:09:13.833] [info] Measurement 'foot_l'
+[2026-12-09 20:09:13.833] [info] 	pair 0 (LCAL, LMT5): model = 0.2008849173034153, experimental = 0.2048965704264196
+[2026-12-09 20:09:13.833] [info] 	pair 1 (LCAL, LMT1): model = 0.2184048076393924, experimental = 0.2226643719425158
+[2026-12-09 20:09:13.833] [info] 	overall scale factor = 1.0197364886344684
+[2026-12-09 20:09:15.078] [info] Wrote scale file 'AB05_scale_factors.xml' for model AB05_scale.
+[2026-12-09 20:09:15.078] [info] Step 3: Placing markers on model
+[2026-12-09 20:09:15.140] [info] Loaded marker file /work/data/scherpereel_ab05/static_3_fixed.trc (35 markers, 616 frames)
+[2026-12-09 20:09:15.140] [info] Averaged frames from time 1.2875 to 1.7875 in /work/data/scherpereel_ab05/static_3_fixed.trc (frames 258 to 359)
+[2026-12-09 20:09:15.140] [info] Deleted 0 unused markers from model AB05_scale.
+[2026-12-09 20:09:15.229] [info] Frame at (t = 1.2875):	 total squared error = 0.33984744584672855, marker error: RMS = 0.09853896196019239, max = 0.22715815752701024 (LTHL)
+[2026-12-09 20:09:15.229] [info] Moved markers in model AB05_scale to match locations in marker file '/work/data/scherpereel_ab05/static_3_fixed.trc'.
+[2026-12-09 20:09:15.260] [info] Wrote model file 'lenhart2015_AB05_scaled.osim' from model AB05_scale.
+[2026-12-09 20:09:15.327] [error] InverseKinematicsTool Failed: Object: Cannot open file lenhart2015_AB05_scaled.osim. It may not exist or you do not have permission to read it.
+	Thrown at Object.cpp:100 in Object().
+[2026-12-09 20:12:41.618] [info] Updating Model file from 40000 to latest format...
+[2026-12-09 20:12:41.727] [info] Loaded model lenhart2015 from file /work/models/lenhart2015/lenhart2015.osim
+[2026-12-09 20:12:44.884] [info] Processing subject AB05_scale...
+[2026-12-09 20:12:44.884] [info] Step 1: Loading generic model
+[2026-12-09 20:12:44.960] [info] Loaded model lenhart2015 from file /work/data/scherpereel_ab05/lenhart2015_scherpereel_markers.osim
+[2026-12-09 20:12:47.536] [info] Step 2: Scaling generic model
+[2026-12-09 20:12:47.587] [info] Loaded marker file /work/data/scherpereel_ab05/static_3_fixed.trc (35 markers, 616 frames)
+[2026-12-09 20:12:47.587] [info] Measurement 'pelvis'
+[2026-12-09 20:12:47.587] [info] 	pair 0 (RASI, LASI): model = 0.2553384029087673, experimental = 0.277061830070882
+[2026-12-09 20:12:47.587] [info] 	pair 1 (RASI, RPSI): model = 0.25611507179391063, experimental = 0.20011145038860867
+[2026-12-09 20:12:47.588] [info] 	pair 2 (LASI, LPSI): model = 0.2499186067502778, experimental = 0.2010684156942252
+[2026-12-09 20:12:47.588] [info] 	overall scale factor = 0.8903155830439963
+[2026-12-09 20:12:47.588] [info] Measurement 'torso'
+[2026-12-09 20:12:47.588] [info] 	pair 0 (RPSI, C7): model = 0.4627862127275794, experimental = 0.49624501506803925
+[2026-12-09 20:12:47.588] [info] 	pair 1 (LPSI, C7): model = 0.4545163023533279, experimental = 0.5133366970925541
+[2026-12-09 20:12:47.588] [info] 	pair 2 (LASI, LSHO): model = 0.4755754420561255, experimental = 0.5370095955688119
+[2026-12-09 20:12:47.589] [info] 	overall scale factor = 1.1102967831094979
+[2026-12-09 20:12:47.589] [info] Measurement 'femur_r'
+[2026-12-09 20:12:47.589] [info] 	pair 0 (RASI, RKNE): model = 0.4650414893116711, experimental = 0.5047210862546349
+[2026-12-09 20:12:47.589] [info] 	pair 1 (RGTR, RKNE): model = 0.35857163858844165, experimental = 0.4131738972739884
+[2026-12-09 20:12:47.589] [info] 	overall scale factor = 1.1188009898798514
+[2026-12-09 20:12:47.589] [info] Measurement 'femur_l'
+[2026-12-09 20:12:47.589] [info] 	pair 0 (LASI, LKNE): model = 0.4685409041827637, experimental = 0.4961685489743773
+[2026-12-09 20:12:47.589] [info] 	pair 1 (LGTR, LKNE): model = 0.3636237891007682, experimental = 0.3881627884429715
+[2026-12-09 20:12:47.589] [info] 	overall scale factor = 1.0632249300333383
+[2026-12-09 20:12:47.589] [info] Measurement 'tibia_r'
+[2026-12-09 20:12:47.589] [info] 	pair 0 (RKNE, RANK): model = 0.4044922850162193, experimental = 0.4377901471827169
+[2026-12-09 20:12:47.589] [info] 	pair 1 (RMKNE, RMANK): model = 0.40398620535713314, experimental = 0.417543147739596
+[2026-12-09 20:12:47.589] [info] 	overall scale factor = 1.0579390377431266
+[2026-12-09 20:12:47.589] [info] Measurement 'tibia_l'
+[2026-12-09 20:12:47.589] [info] 	pair 0 (LKNE, LANK): model = 0.39171006413869813, experimental = 0.4285492302713255
+[2026-12-09 20:12:47.589] [info] 	pair 1 (LMKNE, LMANK): model = 0.3916993062773994, experimental = 0.4095506293555002
+[2026-12-09 20:12:47.589] [info] 	overall scale factor = 1.0698105365383883
+[2026-12-09 20:12:47.589] [info] Measurement 'foot_r'
+[2026-12-09 20:12:47.589] [info] 	pair 0 (RCAL, RMT5): model = 0.21233843269648572, experimental = 0.21264676792560336
+[2026-12-09 20:12:47.589] [info] 	pair 1 (RCAL, RMT1): model = 0.2184048076393924, experimental = 0.2217633934786889
+[2026-12-09 20:12:47.589] [info] 	overall scale factor = 1.0084149475713087
+[2026-12-09 20:12:47.589] [info] Measurement 'foot_l'
+[2026-12-09 20:12:47.589] [info] 	pair 0 (LCAL, LMT5): model = 0.2008849173034153, experimental = 0.2048965704264196
+[2026-12-09 20:12:47.589] [info] 	pair 1 (LCAL, LMT1): model = 0.2184048076393924, experimental = 0.2226643719425158
+[2026-12-09 20:12:47.589] [info] 	overall scale factor = 1.0197364886344684
+[2026-12-09 20:12:48.863] [info] Wrote scale file 'AB05_scale_factors.xml' for model AB05_scale.
+[2026-12-09 20:12:48.863] [info] Step 3: Placing markers on model
+[2026-12-09 20:12:48.927] [info] Loaded marker file /work/data/scherpereel_ab05/static_3_fixed.trc (35 markers, 616 frames)
+[2026-12-09 20:12:48.927] [info] Averaged frames from time 1.2875 to 1.7875 in /work/data/scherpereel_ab05/static_3_fixed.trc (frames 258 to 359)
+[2026-12-09 20:12:48.927] [info] Deleted 0 unused markers from model AB05_scale.
+[2026-12-09 20:12:49.020] [info] Frame at (t = 1.2875):	 total squared error = 0.33984744584672855, marker error: RMS = 0.09853896196019239, max = 0.22715815752701024 (LTHL)
+[2026-12-09 20:12:49.021] [info] Moved markers in model AB05_scale to match locations in marker file '/work/data/scherpereel_ab05/static_3_fixed.trc'.
+[2026-12-09 20:12:49.053] [info] Wrote model file 'lenhart2015_AB05_scaled.osim' from model AB05_scale.
+[2026-12-09 20:12:49.184] [info] Loaded model AB05_scale from file /work/data/scherpereel_ab05/lenhart2015_AB05_scaled.osim
+[2026-12-09 20:15:02.743] [info] Updating Model file from 40000 to latest format...
+[2026-12-09 20:15:02.856] [info] Loaded model lenhart2015 from file /work/models/lenhart2015/lenhart2015.osim
+[2026-12-09 20:15:05.833] [info] Processing subject AB05_scale...
+[2026-12-09 20:15:05.833] [info] Step 1: Loading generic model
+[2026-12-09 20:15:05.905] [info] Loaded model lenhart2015 from file /work/data/scherpereel_ab05/lenhart2015_scherpereel_markers.osim
+[2026-12-09 20:15:08.509] [info] Step 2: Scaling generic model
+[2026-12-09 20:15:08.560] [info] Loaded marker file /work/data/scherpereel_ab05/static_3_fixed.trc (35 markers, 616 frames)
+[2026-12-09 20:15:08.560] [info] Measurement 'pelvis'
+[2026-12-09 20:15:08.560] [info] 	pair 0 (RASI, LASI): model = 0.2553384029087673, experimental = 0.277061830070882
+[2026-12-09 20:15:08.560] [info] 	pair 1 (RASI, RPSI): model = 0.25611507179391063, experimental = 0.20011145038860867
+[2026-12-09 20:15:08.560] [info] 	pair 2 (LASI, LPSI): model = 0.2499186067502778, experimental = 0.2010684156942252
+[2026-12-09 20:15:08.560] [info] 	overall scale factor = 0.8903155830439963
+[2026-12-09 20:15:08.560] [info] Measurement 'torso'
+[2026-12-09 20:15:08.560] [info] 	pair 0 (RPSI, C7): model = 0.4627862127275794, experimental = 0.49624501506803925
+[2026-12-09 20:15:08.560] [info] 	pair 1 (LPSI, C7): model = 0.4545163023533279, experimental = 0.5133366970925541
+[2026-12-09 20:15:08.560] [info] 	pair 2 (LASI, LSHO): model = 0.4755754420561255, experimental = 0.5370095955688119
+[2026-12-09 20:15:08.560] [info] 	overall scale factor = 1.1102967831094979
+[2026-12-09 20:15:08.560] [info] Measurement 'femur_r'
+[2026-12-09 20:15:08.560] [info] 	pair 0 (RASI, RKNE): model = 0.4650414893116711, experimental = 0.5047210862546349
+[2026-12-09 20:15:08.560] [info] 	pair 1 (RGTR, RKNE): model = 0.35857163858844165, experimental = 0.4131738972739884
+[2026-12-09 20:15:08.560] [info] 	overall scale factor = 1.1188009898798514
+[2026-12-09 20:15:08.560] [info] Measurement 'femur_l'
+[2026-12-09 20:15:08.560] [info] 	pair 0 (LASI, LKNE): model = 0.4685409041827637, experimental = 0.4961685489743773
+[2026-12-09 20:15:08.560] [info] 	pair 1 (LGTR, LKNE): model = 0.3636237891007682, experimental = 0.3881627884429715
+[2026-12-09 20:15:08.560] [info] 	overall scale factor = 1.0632249300333383
+[2026-12-09 20:15:08.560] [info] Measurement 'tibia_r'
+[2026-12-09 20:15:08.560] [info] 	pair 0 (RKNE, RANK): model = 0.4044922850162193, experimental = 0.4377901471827169
+[2026-12-09 20:15:08.560] [info] 	pair 1 (RMKNE, RMANK): model = 0.40398620535713314, experimental = 0.417543147739596
+[2026-12-09 20:15:08.560] [info] 	overall scale factor = 1.0579390377431266
+[2026-12-09 20:15:08.560] [info] Measurement 'tibia_l'
+[2026-12-09 20:15:08.560] [info] 	pair 0 (LKNE, LANK): model = 0.39171006413869813, experimental = 0.4285492302713255
+[2026-12-09 20:15:08.560] [info] 	pair 1 (LMKNE, LMANK): model = 0.3916993062773994, experimental = 0.4095506293555002
+[2026-12-09 20:15:08.560] [info] 	overall scale factor = 1.0698105365383883
+[2026-12-09 20:15:08.560] [info] Measurement 'foot_r'
+[2026-12-09 20:15:08.560] [info] 	pair 0 (RCAL, RMT5): model = 0.21233843269648572, experimental = 0.21264676792560336
+[2026-12-09 20:15:08.560] [info] 	pair 1 (RCAL, RMT1): model = 0.2184048076393924, experimental = 0.2217633934786889
+[2026-12-09 20:15:08.560] [info] 	overall scale factor = 1.0084149475713087
+[2026-12-09 20:15:08.560] [info] Measurement 'foot_l'
+[2026-12-09 20:15:08.560] [info] 	pair 0 (LCAL, LMT5): model = 0.2008849173034153, experimental = 0.2048965704264196
+[2026-12-09 20:15:08.560] [info] 	pair 1 (LCAL, LMT1): model = 0.2184048076393924, experimental = 0.2226643719425158
+[2026-12-09 20:15:08.560] [info] 	overall scale factor = 1.0197364886344684
+[2026-12-09 20:15:09.856] [info] Wrote scale file 'AB05_scale_factors.xml' for model AB05_scale.
+[2026-12-09 20:15:09.856] [info] Step 3: Placing markers on model
+[2026-12-09 20:15:09.925] [info] Loaded marker file /work/data/scherpereel_ab05/static_3_fixed.trc (35 markers, 616 frames)
+[2026-12-09 20:15:09.925] [info] Averaged frames from time 1.2875 to 1.7875 in /work/data/scherpereel_ab05/static_3_fixed.trc (frames 258 to 359)
+[2026-12-09 20:15:09.925] [info] Deleted 0 unused markers from model AB05_scale.
+[2026-12-09 20:15:10.033] [info] Frame at (t = 1.2875):	 total squared error = 0.33984744584672855, marker error: RMS = 0.09853896196019239, max = 0.22715815752701024 (LTHL)
+[2026-12-09 20:15:10.033] [info] Moved markers in model AB05_scale to match locations in marker file '/work/data/scherpereel_ab05/static_3_fixed.trc'.
+[2026-12-09 20:15:10.066] [info] Wrote model file 'lenhart2015_AB05_scaled.osim' from model AB05_scale.
+[2026-12-09 20:15:10.207] [info] Loaded model AB05_scale from file /work/data/scherpereel_ab05/lenhart2015_AB05_scaled.osim
+[2026-12-09 20:15:12.716] [cout] [info] 
+               MODEL: AB05_scale
+         coordinates: 52
+              forces: 134
+           actuators: 44
+             muscles: 44
+            analyses: 0
+              probes: 0
+              bodies: 25
+              joints: 25
+         constraints: 0
+             markers: 35
+         controllers: 0
+  contact geometries: 3
+misc modelcomponents: 0
+[2026-12-09 20:15:12.717] [info] Running tool .
+[2026-12-09 20:15:12.803] [info] Frame 0 (t = 23.78):	 total squared error = 0.029437715293735022, marker error: RMS = 0.029867239219553438, max = 0.06268771298305653 (RPSI)
+[2026-12-09 20:15:12.826] [info] Frame 1 (t = 23.785):	 total squared error = 0.027136900777851608, marker error: RMS = 0.028676302526678084, max = 0.06515093080989039 (RPSI)
+[2026-12-09 20:15:12.829] [info] Frame 2 (t = 23.79):	 total squared error = 0.02719232936509055, marker error: RMS = 0.028705574036418775, max = 0.06515943628055798 (RPSI)
+[2026-12-09 20:15:12.833] [info] Frame 3 (t = 23.795):	 total squared error = 0.027360664190923888, marker error: RMS = 0.028794288254593178, max = 0.06589815902820448 (RPSI)
+[2026-12-09 20:15:12.849] [info] Frame 4 (t = 23.8):	 total squared error = 0.02641330464654138, marker error: RMS = 0.02829139747533364, max = 0.06469597097970978 (RPSI)
+[2026-12-09 20:15:12.854] [info] Frame 5 (t = 23.805):	 total squared error = 0.026392991770933676, marker error: RMS = 0.0282805167813856, max = 0.06481949704565161 (RPSI)
+[2026-12-09 20:15:12.857] [info] Frame 6 (t = 23.81):	 total squared error = 0.026274310187276655, marker error: RMS = 0.02821686052338676, max = 0.06427199544922309 (RPSI)
+[2026-12-09 20:15:12.862] [info] Frame 7 (t = 23.815):	 total squared error = 0.026280279903668505, marker error: RMS = 0.028220065880379955, max = 0.06435323808358494 (RPSI)
+[2026-12-09 20:15:12.869] [info] Frame 8 (t = 23.82):	 total squared error = 0.02603014504046378, marker error: RMS = 0.028085445945426037, max = 0.06434571059534411 (RPSI)
+[2026-12-09 20:15:12.874] [info] Frame 9 (t = 23.825):	 total squared error = 0.025999725758306245, marker error: RMS = 0.02806903057685519, max = 0.06395307022306528 (RPSI)
+[2026-12-09 20:15:12.883] [info] Frame 10 (t = 23.83):	 total squared error = 0.025061627382771928, marker error: RMS = 0.02755799800463364, max = 0.06458296761110334 (RPSI)
+[2026-12-09 20:15:12.887] [info] Frame 11 (t = 23.835):	 total squared error = 0.025112999785969634, marker error: RMS = 0.02758622833071298, max = 0.06368890139453535 (RPSI)
+[2026-12-09 20:15:12.890] [info] Frame 12 (t = 23.84):	 total squared error = 0.02517045554744949, marker error: RMS = 0.027617767418736786, max = 0.061912157399525596 (RPSI)
+[2026-12-09 20:15:12.906] [info] Frame 13 (t = 23.845):	 total squared error = 0.023867208218880633, marker error: RMS = 0.026893284178498424, max = 0.0658250074411726 (RPSI)
+[2026-12-09 20:15:12.911] [info] Frame 14 (t = 23.85):	 total squared error = 0.023803557079584835, marker error: RMS = 0.026857399567020088, max = 0.0636978935899527 (RPSI)
+[2026-12-09 20:15:12.921] [info] Frame 15 (t = 23.855):	 total squared error = 0.022999234942046476, marker error: RMS = 0.0263997445706459, max = 0.06599694193560822 (RPSI)
+[2026-12-09 20:15:12.929] [info] Frame 16 (t = 23.86):	 total squared error = 0.023021211491742695, marker error: RMS = 0.026412354485103148, max = 0.06221348302822546 (RPSI)
+[2026-12-09 20:15:12.932] [info] Frame 17 (t = 23.865):	 total squared error = 0.023983549993087543, marker error: RMS = 0.026958750753971777, max = 0.05906002753953084 (RPSI)
+[2026-12-09 20:15:12.952] [info] Frame 18 (t = 23.87):	 total squared error = 0.022269764823339776, marker error: RMS = 0.02597770887285912, max = 0.065312030366775 (RPSI)
+[2026-12-09 20:15:12.957] [info] Frame 19 (t = 23.875):	 total squared error = 0.022897097489202708, marker error: RMS = 0.026341059945771902, max = 0.06125026669737256 (RPSI)
+[2026-12-09 20:15:12.961] [info] Frame 20 (t = 23.88):	 total squared error = 0.024612727913643054, marker error: RMS = 0.02731007579277958, max = 0.05738894495407513 (RPSI)
+[2026-12-09 20:15:12.976] [info] Frame 21 (t = 23.885):	 total squared error = 0.022051437554614705, marker error: RMS = 0.02585005571450224, max = 0.06465291956175635 (RPSI)
+[2026-12-09 20:15:12.981] [info] Frame 22 (t = 23.89):	 total squared error = 0.022930909298968516, marker error: RMS = 0.026360501500591414, max = 0.06034611341644468 (RPSI)
+[2026-12-09 20:15:12.983] [info] Frame 23 (t = 23.895):	 total squared error = 0.025093099022621478, marker error: RMS = 0.027575295829409315, max = 0.05540801930056802 (RPSI)
+[2026-12-09 20:15:13.011] [info] Frame 24 (t = 23.9):	 total squared error = 0.021510871258589873, marker error: RMS = 0.025531247200119945, max = 0.06426699358639734 (RPSI)
+[2026-12-09 20:15:13.017] [info] Frame 25 (t = 23.905):	 total squared error = 0.022547235521430727, marker error: RMS = 0.026139042852703628, max = 0.061188991495937414 (RPSI)
+[2026-12-09 20:15:13.036] [info] Frame 26 (t = 23.91):	 total squared error = 0.020992983145112554, marker error: RMS = 0.025222034105070713, max = 0.0631501676054172 (RPSI)
+[2026-12-09 20:15:13.039] [info] Frame 27 (t = 23.915):	 total squared error = 0.021573782325461508, marker error: RMS = 0.025568554506648192, max = 0.05828679283410369 (RPSI)
+[2026-12-09 20:15:13.044] [info] Frame 28 (t = 23.92):	 total squared error = 0.022899106461585706, marker error: RMS = 0.02634221549182507, max = 0.05455121900115106 (RPSI)
+[2026-12-09 20:15:13.065] [info] Frame 29 (t = 23.925):	 total squared error = 0.020626560224043564, marker error: RMS = 0.025000945572447288, max = 0.05821391450126003 (RPSI)
+[2026-12-09 20:15:13.067] [info] Frame 30 (t = 23.93):	 total squared error = 0.0212606095547325, marker error: RMS = 0.02538229492378407, max = 0.053752207582770745 (RPSI)
+[2026-12-09 20:15:13.069] [info] Frame 31 (t = 23.935):	 total squared error = 0.0227854593228294, marker error: RMS = 0.026276766626207336, max = 0.049823250960719545 (RPSI)
+[2026-12-09 20:15:13.089] [info] Frame 32 (t = 23.94):	 total squared error = 0.02083587636828205, marker error: RMS = 0.025127478842459385, max = 0.057253821958907006 (RPSI)
+[2026-12-09 20:15:13.091] [info] Frame 33 (t = 23.945):	 total squared error = 0.02130970978036978, marker error: RMS = 0.025411587538430702, max = 0.05350702378496642 (RPSI)
+[2026-12-09 20:15:13.108] [info] Frame 34 (t = 23.95):	 total squared error = 0.020844605260203326, marker error: RMS = 0.025132741689967816, max = 0.05656606172807752 (RPSI)
+[2026-12-09 20:15:13.113] [info] Frame 35 (t = 23.955):	 total squared error = 0.02136831602564542, marker error: RMS = 0.025446507187625207, max = 0.054374037164164175 (RPSI)
+[2026-12-09 20:15:13.115] [info] Frame 36 (t = 23.96):	 total squared error = 0.022225152353533555, marker error: RMS = 0.025951675577091216, max = 0.051537709730527646 (RPSI)
+[2026-12-09 20:15:13.117] [info] Frame 37 (t = 23.965):	 total squared error = 0.023409348540783897, marker error: RMS = 0.02663407963879309, max = 0.04909807145630854 (RPSI)
+[2026-12-09 20:15:13.119] [info] Frame 38 (t = 23.97):	 total squared error = 0.02481209071388426, marker error: RMS = 0.02742045836204004, max = 0.04827519749658623 (LASI)
+[2026-12-09 20:15:13.139] [info] Frame 39 (t = 23.975):	 total squared error = 0.02118341221096594, marker error: RMS = 0.025336171418556572, max = 0.05390321408610599 (RPSI)
+[2026-12-09 20:15:13.141] [info] Frame 40 (t = 23.98):	 total squared error = 0.021349483106874692, marker error: RMS = 0.025435291103929936, max = 0.052208373338668644 (RPSI)
+[2026-12-09 20:15:13.147] [info] Frame 41 (t = 23.985):	 total squared error = 0.021310370645952967, marker error: RMS = 0.02541198157273691, max = 0.05032921700628376 (RPSI)
+[2026-12-09 20:15:13.151] [info] Frame 42 (t = 23.99):	 total squared error = 0.021818750290402082, marker error: RMS = 0.025713308834615305, max = 0.05055671583904157 (RPSI)
+[2026-12-09 20:15:13.153] [info] Frame 43 (t = 23.995):	 total squared error = 0.022250134511029463, marker error: RMS = 0.02596625695656242, max = 0.049639119493504504 (RPSI)
+[2026-12-09 20:15:13.155] [info] Frame 44 (t = 24):	 total squared error = 0.022710433895040887, marker error: RMS = 0.026233470348323924, max = 0.049100642779252385 (RPSI)
+[2026-12-09 20:15:13.156] [info] Frame 45 (t = 24.005):	 total squared error = 0.02327228938742656, marker error: RMS = 0.02655599537822067, max = 0.048073159279659015 (RPSI)
+[2026-12-09 20:15:13.160] [info] Frame 46 (t = 24.01):	 total squared error = 0.02269181069867221, marker error: RMS = 0.026222712049528578, max = 0.04847983619227685 (LASI)
+[2026-12-09 20:15:13.168] [info] Frame 47 (t = 24.015):	 total squared error = 0.02234442582765315, marker error: RMS = 0.026021218514112408, max = 0.0513889363598965 (RPSI)
+[2026-12-09 20:15:13.170] [info] Frame 48 (t = 24.02):	 total squared error = 0.022469640022828804, marker error: RMS = 0.026094025801128573, max = 0.05141872003824538 (RPSI)
+[2026-12-09 20:15:13.171] [info] Frame 49 (t = 24.025):	 total squared error = 0.022637129785343064, marker error: RMS = 0.026191098294246477, max = 0.05134221234209181 (RPSI)
+[2026-12-09 20:15:13.176] [info] Frame 50 (t = 24.03):	 total squared error = 0.022485830447776144, marker error: RMS = 0.02610342509035475, max = 0.05062449586646076 (RPSI)
+[2026-12-09 20:15:13.179] [info] Frame 51 (t = 24.035):	 total squared error = 0.022677395753866264, marker error: RMS = 0.02621438175359511, max = 0.050983324393770166 (RPSI)
+[2026-12-09 20:15:13.185] [info] Frame 52 (t = 24.04):	 total squared error = 0.02242993243871104, marker error: RMS = 0.02607095936833133, max = 0.05364460623644982 (RPSI)
+[2026-12-09 20:15:13.190] [info] Frame 53 (t = 24.045):	 total squared error = 0.022403177143455966, marker error: RMS = 0.026055405501782196, max = 0.05384545405562103 (RPSI)
+[2026-12-09 20:15:13.192] [info] Frame 54 (t = 24.05):	 total squared error = 0.02257690918676663, marker error: RMS = 0.026156237558856824, max = 0.054607875823373904 (LSHO)
+[2026-12-09 20:15:13.196] [info] Frame 55 (t = 24.055):	 total squared error = 0.02262836625167747, marker error: RMS = 0.02618602811104904, max = 0.05544411120074467 (LSHO)
+[2026-12-09 20:15:13.198] [info] Frame 56 (t = 24.06):	 total squared error = 0.022807021318549486, marker error: RMS = 0.026289196605028903, max = 0.05624530389195782 (LSHO)
+[2026-12-09 20:15:13.200] [info] Frame 57 (t = 24.065):	 total squared error = 0.023005587877055436, marker error: RMS = 0.02640339043716616, max = 0.05726233529558121 (LSHO)
+[2026-12-09 20:15:13.201] [info] Frame 58 (t = 24.07):	 total squared error = 0.02329175458679738, marker error: RMS = 0.026567098920553332, max = 0.058661906767735195 (LSHO)
+[2026-12-09 20:15:13.204] [info] Frame 59 (t = 24.075):	 total squared error = 0.02302176766810073, marker error: RMS = 0.026412673535175867, max = 0.058800550655662615 (LSHO)
+[2026-12-09 20:15:13.208] [info] Frame 60 (t = 24.08):	 total squared error = 0.02306897979081542, marker error: RMS = 0.026439742692792482, max = 0.05940985389004826 (LSHO)
+[2026-12-09 20:15:13.210] [info] Frame 61 (t = 24.085):	 total squared error = 0.023308217036837633, marker error: RMS = 0.02657648598247891, max = 0.060652219434273895 (LSHO)
+[2026-12-09 20:15:13.214] [info] Frame 62 (t = 24.09):	 total squared error = 0.02331871605397617, marker error: RMS = 0.026582470901167166, max = 0.06142319244435024 (LSHO)
+[2026-12-09 20:15:13.215] [info] Frame 63 (t = 24.095):	 total squared error = 0.02361966501035798, marker error: RMS = 0.026753456310471407, max = 0.06308663825998813 (LSHO)
+[2026-12-09 20:15:13.220] [info] Frame 64 (t = 24.1):	 total squared error = 0.02354838266313638, marker error: RMS = 0.026713055860915186, max = 0.0631363532170172 (LSHO)
+[2026-12-09 20:15:13.222] [info] Frame 65 (t = 24.105):	 total squared error = 0.023808992155451316, marker error: RMS = 0.026860465572496172, max = 0.06433603441501655 (LSHO)
+[2026-12-09 20:15:13.225] [info] Frame 66 (t = 24.11):	 total squared error = 0.023762070880240065, marker error: RMS = 0.026833985055274005, max = 0.06478342003774452 (LSHO)
+[2026-12-09 20:15:13.233] [info] Frame 67 (t = 24.115):	 total squared error = 0.02347682359940778, marker error: RMS = 0.02667243702685885, max = 0.06199208731728717 (LSHO)
+[2026-12-09 20:15:13.235] [info] Frame 68 (t = 24.12):	 total squared error = 0.023667763477282337, marker error: RMS = 0.026780682475565115, max = 0.0629323682820073 (LSHO)
+[2026-12-09 20:15:13.239] [info] Frame 69 (t = 24.125):	 total squared error = 0.023426557793907222, marker error: RMS = 0.02664386778837602, max = 0.06296952059968411 (LSHO)
+[2026-12-09 20:15:13.243] [info] Frame 70 (t = 24.13):	 total squared error = 0.023403620245426457, marker error: RMS = 0.026630820743975794, max = 0.0631300830597916 (LSHO)
+[2026-12-09 20:15:13.247] [info] Frame 71 (t = 24.135):	 total squared error = 0.023413144262908716, marker error: RMS = 0.026636238850260802, max = 0.06338216940524258 (LSHO)
+[2026-12-09 20:15:13.249] [info] Frame 72 (t = 24.14):	 total squared error = 0.02361491951438155, marker error: RMS = 0.026750768617890698, max = 0.06450420309614194 (LSHO)
+[2026-12-09 20:15:13.251] [info] Frame 73 (t = 24.145):	 total squared error = 0.023829626513207275, marker error: RMS = 0.026872102529195856, max = 0.06525171472274949 (LSHO)
+[2026-12-09 20:15:13.254] [info] Frame 74 (t = 24.15):	 total squared error = 0.023594385050449293, marker error: RMS = 0.02673913546031603, max = 0.06496584762491074 (LSHO)
+[2026-12-09 20:15:13.256] [info] Frame 75 (t = 24.155):	 total squared error = 0.023802131402540793, marker error: RMS = 0.02685659526388077, max = 0.06576434085868334 (LSHO)
+[2026-12-09 20:15:13.261] [info] Frame 76 (t = 24.16):	 total squared error = 0.023621694193648277, marker error: RMS = 0.026754605490626072, max = 0.06538672215047717 (LSHO)
+[2026-12-09 20:15:13.267] [info] Frame 77 (t = 24.165):	 total squared error = 0.023346292593814513, marker error: RMS = 0.02659818437288104, max = 0.06350100218532659 (LSHO)
+[2026-12-09 20:15:13.271] [info] Frame 78 (t = 24.17):	 total squared error = 0.023524751677561434, marker error: RMS = 0.02669964911672824, max = 0.06356403171065325 (LSHO)
+[2026-12-09 20:15:13.275] [info] Frame 79 (t = 24.175):	 total squared error = 0.023380408937915743, marker error: RMS = 0.02661761147328778, max = 0.06374189153260265 (LSHO)
+[2026-12-09 20:15:13.280] [info] InverseKinematicsTool completed 80 frames in 478 millisecond(s).
+[2026-12-09 20:44:14.324] [info] Updating Model file from 40000 to latest format...
+[2026-12-09 20:44:14.389] [info] Loaded model lenhart2015 from file /work/models/lenhart2015/lenhart2015.osim
+[2026-12-09 20:48:37.158] [info] Updating Model file from 40000 to latest format...
+[2026-12-09 20:48:37.217] [info] Loaded model lenhart2015 from file /work/models/lenhart2015/lenhart2015.osim
+[2026-12-09 20:53:06.382] [info] Updating Model file from 40000 to latest format...
+[2026-12-09 20:53:06.449] [info] Loaded model lenhart2015 from file /work/models/lenhart2015/lenhart2015.osim
+[2026-12-09 20:53:09.754] [info] Processing subject AB05_scale...
+[2026-12-09 20:53:09.754] [info] Step 1: Loading generic model
+[2026-12-09 20:53:09.823] [info] Loaded model lenhart2015 from file /work/data/scherpereel_ab05/lenhart2015_scherpereel_markers.osim
+[2026-12-09 20:53:12.570] [info] Step 2: Scaling generic model
+[2026-12-09 20:53:12.620] [info] Loaded marker file /work/data/scherpereel_ab05/static_3_fixed.trc (35 markers, 616 frames)
+[2026-12-09 20:53:12.620] [info] Measurement 'pelvis'
+[2026-12-09 20:53:12.620] [info] 	pair 0 (RASI, LASI): model = 0.2553384029087673, experimental = 0.277061830070882
+[2026-12-09 20:53:12.620] [info] 	pair 1 (RASI, RPSI): model = 0.25611507179391063, experimental = 0.20011145038860867
+[2026-12-09 20:53:12.620] [info] 	pair 2 (LASI, LPSI): model = 0.2499186067502778, experimental = 0.2010684156942252
+[2026-12-09 20:53:12.621] [info] 	overall scale factor = 0.8903155830439963
+[2026-12-09 20:53:12.621] [info] Measurement 'torso'
+[2026-12-09 20:53:12.621] [info] 	pair 0 (RPSI, C7): model = 0.4627862127275794, experimental = 0.49624501506803925
+[2026-12-09 20:53:12.621] [info] 	pair 1 (LPSI, C7): model = 0.4545163023533279, experimental = 0.5133366970925541
+[2026-12-09 20:53:12.621] [info] 	pair 2 (LASI, LSHO): model = 0.4755754420561255, experimental = 0.5370095955688119
+[2026-12-09 20:53:12.621] [info] 	overall scale factor = 1.1102967831094979
+[2026-12-09 20:53:12.621] [info] Measurement 'femur_r'
+[2026-12-09 20:53:12.621] [info] 	pair 0 (RASI, RKNE): model = 0.4650414893116711, experimental = 0.5047210862546349
+[2026-12-09 20:53:12.621] [info] 	pair 1 (RGTR, RKNE): model = 0.35857163858844165, experimental = 0.4131738972739884
+[2026-12-09 20:53:12.621] [info] 	overall scale factor = 1.1188009898798514
+[2026-12-09 20:53:12.621] [info] Measurement 'femur_l'
+[2026-12-09 20:53:12.621] [info] 	pair 0 (LASI, LKNE): model = 0.4685409041827637, experimental = 0.4961685489743773
+[2026-12-09 20:53:12.621] [info] 	pair 1 (LGTR, LKNE): model = 0.3636237891007682, experimental = 0.3881627884429715
+[2026-12-09 20:53:12.621] [info] 	overall scale factor = 1.0632249300333383
+[2026-12-09 20:53:12.621] [info] Measurement 'tibia_r'
+[2026-12-09 20:53:12.621] [info] 	pair 0 (RKNE, RANK): model = 0.4044922850162193, experimental = 0.4377901471827169
+[2026-12-09 20:53:12.621] [info] 	pair 1 (RMKNE, RMANK): model = 0.40398620535713314, experimental = 0.417543147739596
+[2026-12-09 20:53:12.621] [info] 	overall scale factor = 1.0579390377431266
+[2026-12-09 20:53:12.621] [info] Measurement 'tibia_l'
+[2026-12-09 20:53:12.621] [info] 	pair 0 (LKNE, LANK): model = 0.39171006413869813, experimental = 0.4285492302713255
+[2026-12-09 20:53:12.621] [info] 	pair 1 (LMKNE, LMANK): model = 0.3916993062773994, experimental = 0.4095506293555002
+[2026-12-09 20:53:12.622] [info] 	overall scale factor = 1.0698105365383883
+[2026-12-09 20:53:12.622] [info] Measurement 'foot_r'
+[2026-12-09 20:53:12.622] [info] 	pair 0 (RCAL, RMT5): model = 0.21233843269648572, experimental = 0.21264676792560336
+[2026-12-09 20:53:12.622] [info] 	pair 1 (RCAL, RMT1): model = 0.2184048076393924, experimental = 0.2217633934786889
+[2026-12-09 20:53:12.622] [info] 	overall scale factor = 1.0084149475713087
+[2026-12-09 20:53:12.622] [info] Measurement 'foot_l'
+[2026-12-09 20:53:12.622] [info] 	pair 0 (LCAL, LMT5): model = 0.2008849173034153, experimental = 0.2048965704264196
+[2026-12-09 20:53:12.622] [info] 	pair 1 (LCAL, LMT1): model = 0.2184048076393924, experimental = 0.2226643719425158
+[2026-12-09 20:53:12.622] [info] 	overall scale factor = 1.0197364886344684
+[2026-12-09 20:53:14.017] [info] Wrote scale file 'AB05_scale_factors.xml' for model AB05_scale.
+[2026-12-09 20:53:14.017] [info] Step 3: Placing markers on model
+[2026-12-09 20:53:14.086] [info] Loaded marker file /work/data/scherpereel_ab05/static_3_fixed.trc (35 markers, 616 frames)
+[2026-12-09 20:53:14.086] [info] Averaged frames from time 1.2875 to 1.7875 in /work/data/scherpereel_ab05/static_3_fixed.trc (frames 258 to 359)
+[2026-12-09 20:53:14.086] [info] Deleted 0 unused markers from model AB05_scale.
+[2026-12-09 20:53:14.174] [info] Frame at (t = 1.2875):	 total squared error = 0.3398680303296542, marker error: RMS = 0.09854194615632388, max = 0.22700225697492654 (LTHL)
+[2026-12-09 20:53:14.174] [info] Moved markers in model AB05_scale to match locations in marker file '/work/data/scherpereel_ab05/static_3_fixed.trc'.
+[2026-12-09 20:53:14.204] [info] Wrote model file 'lenhart2015_AB05_scaled.osim' from model AB05_scale.
+[2026-12-09 20:53:14.332] [info] Loaded model AB05_scale from file /work/data/scherpereel_ab05/lenhart2015_AB05_scaled.osim
+[2026-12-09 20:53:17.084] [cout] [info] 
+               MODEL: AB05_scale
+         coordinates: 37
+              forces: 134
+           actuators: 44
+             muscles: 44
+            analyses: 0
+              probes: 0
+              bodies: 17
+              joints: 17
+         constraints: 0
+             markers: 35
+         controllers: 0
+  contact geometries: 3
+misc modelcomponents: 0
+[2026-12-09 20:53:17.084] [info] Running tool .
+[2026-12-09 20:53:17.168] [info] Frame 0 (t = 23.78):	 total squared error = 0.02958217710702239, marker error: RMS = 0.029940434353958673, max = 0.06297912529419653 (RPSI)
+[2026-12-09 20:53:17.186] [info] Frame 1 (t = 23.785):	 total squared error = 0.02648551211453622, marker error: RMS = 0.028330041937809892, max = 0.06430687136529192 (RPSI)
+[2026-12-09 20:53:17.190] [info] Frame 2 (t = 23.79):	 total squared error = 0.026573727794472694, marker error: RMS = 0.028377182358725904, max = 0.06464581618356424 (RPSI)
+[2026-12-09 20:53:17.197] [info] Frame 3 (t = 23.795):	 total squared error = 0.026414204764251926, marker error: RMS = 0.0282918795310876, max = 0.06444725395532244 (RPSI)
+[2026-12-09 20:53:17.200] [info] Frame 4 (t = 23.8):	 total squared error = 0.026511206264364717, marker error: RMS = 0.028343780390042025, max = 0.06479768132476543 (RPSI)
+[2026-12-09 20:53:17.204] [info] Frame 5 (t = 23.805):	 total squared error = 0.0265460407852121, marker error: RMS = 0.028362395497202993, max = 0.06485027428688687 (RPSI)
+[2026-12-09 20:53:17.208] [info] Frame 6 (t = 23.81):	 total squared error = 0.026583513933413308, marker error: RMS = 0.028382407020639596, max = 0.06473681949652742 (RPSI)
+[2026-12-09 20:53:17.222] [info] Frame 7 (t = 23.815):	 total squared error = 0.025948379449026733, marker error: RMS = 0.028041300411328747, max = 0.06664926425485862 (RPSI)
+[2026-12-09 20:53:17.225] [info] Frame 8 (t = 23.82):	 total squared error = 0.025755747195165025, marker error: RMS = 0.027937021812145142, max = 0.06603969816285102 (RPSI)
+[2026-12-09 20:53:17.228] [info] Frame 9 (t = 23.825):	 total squared error = 0.025564826072947848, marker error: RMS = 0.02783328401716617, max = 0.06486262744825619 (RPSI)
+[2026-12-09 20:53:17.231] [info] Frame 10 (t = 23.83):	 total squared error = 0.025615221732033063, marker error: RMS = 0.027860704233106496, max = 0.06411026964508375 (RPSI)
+[2026-12-09 20:53:17.246] [info] Frame 11 (t = 23.835):	 total squared error = 0.024589784900817306, marker error: RMS = 0.027297344138111017, max = 0.06674725916377165 (RPSI)
+[2026-12-09 20:53:17.248] [info] Frame 12 (t = 23.84):	 total squared error = 0.024329818776509863, marker error: RMS = 0.027152665350786725, max = 0.06487907618555724 (RPSI)
+[2026-12-09 20:53:17.252] [info] Frame 13 (t = 23.845):	 total squared error = 0.024558670577228756, marker error: RMS = 0.027280068524545564, max = 0.0633512794830026 (RPSI)
+[2026-12-09 20:53:17.270] [info] Frame 14 (t = 23.85):	 total squared error = 0.023067214839266277, marker error: RMS = 0.02643873125323521, max = 0.06631800116771651 (RPSI)
+[2026-12-09 20:53:17.274] [info] Frame 15 (t = 23.855):	 total squared error = 0.02304114550265767, marker error: RMS = 0.026423787207430462, max = 0.06367295790580944 (RPSI)
+[2026-12-09 20:53:17.283] [info] Frame 16 (t = 23.86):	 total squared error = 0.023135685952343367, marker error: RMS = 0.026477941621192037, max = 0.06310264494532909 (RPSI)
+[2026-12-09 20:53:17.285] [info] Frame 17 (t = 23.865):	 total squared error = 0.02402760059505671, marker error: RMS = 0.026983496973911895, max = 0.05989734840234924 (RPSI)
+[2026-12-09 20:53:17.309] [info] Frame 18 (t = 23.87):	 total squared error = 0.022081599247684762, marker error: RMS = 0.02586772837227812, max = 0.06583718808584636 (RPSI)
+[2026-12-09 20:53:17.311] [info] Frame 19 (t = 23.875):	 total squared error = 0.022781042077543463, marker error: RMS = 0.026274219463390494, max = 0.061958751647874365 (RPSI)
+[2026-12-09 20:53:17.333] [info] Frame 20 (t = 23.88):	 total squared error = 0.02117832699092212, marker error: RMS = 0.025333130177169136, max = 0.06472989662505738 (RPSI)
+[2026-12-09 20:53:17.351] [info] Frame 21 (t = 23.885):	 total squared error = 0.020434606276841273, marker error: RMS = 0.024884342330823497, max = 0.06424439224507734 (RPSI)
+[2026-12-09 20:53:17.354] [info] Frame 22 (t = 23.89):	 total squared error = 0.020609184120046767, marker error: RMS = 0.024990412779914383, max = 0.05900731049046685 (RPSI)
+[2026-12-09 20:53:17.371] [info] Frame 23 (t = 23.895):	 total squared error = 0.020351020260929064, marker error: RMS = 0.024833396539026175, max = 0.06194568488520559 (RPSI)
+[2026-12-09 20:53:17.374] [info] Frame 24 (t = 23.9):	 total squared error = 0.021200434663302493, marker error: RMS = 0.025346349126441653, max = 0.05745341084699732 (RPSI)
+[2026-12-09 20:53:17.382] [info] Frame 25 (t = 23.905):	 total squared error = 0.021512122634536716, marker error: RMS = 0.02553198981820395, max = 0.05893228327809203 (RPSI)
+[2026-12-09 20:53:17.387] [info] Frame 26 (t = 23.91):	 total squared error = 0.02301876484942229, marker error: RMS = 0.026410950925144144, max = 0.05394716600511485 (RPSI)
+[2026-12-09 20:53:17.406] [info] Frame 27 (t = 23.915):	 total squared error = 0.020978521663116867, marker error: RMS = 0.025213345229663755, max = 0.06224709867917296 (RPSI)
+[2026-12-09 20:53:17.408] [info] Frame 28 (t = 23.92):	 total squared error = 0.02173349437453532, marker error: RMS = 0.025663022788094982, max = 0.057395386546854756 (RPSI)
+[2026-12-09 20:53:17.422] [info] Frame 29 (t = 23.925):	 total squared error = 0.021206520064862837, marker error: RMS = 0.02534998659067414, max = 0.06022343914118523 (RPSI)
+[2026-12-09 20:53:17.426] [info] Frame 30 (t = 23.93):	 total squared error = 0.0218903737681172, marker error: RMS = 0.02575547824521834, max = 0.055623376738788616 (RPSI)
+[2026-12-09 20:53:17.428] [info] Frame 31 (t = 23.935):	 total squared error = 0.023685610983938274, marker error: RMS = 0.02679077802886786, max = 0.05151311270458611 (RPSI)
+[2026-12-09 20:53:17.446] [info] Frame 32 (t = 23.94):	 total squared error = 0.021810597098119076, marker error: RMS = 0.025708504133680886, max = 0.06049720374726688 (RPSI)
+[2026-12-09 20:53:17.456] [info] Frame 33 (t = 23.945):	 total squared error = 0.021862700807585057, marker error: RMS = 0.025739193559207233, max = 0.05992394306343912 (RPSI)
+[2026-12-09 20:53:17.457] [info] Frame 34 (t = 23.95):	 total squared error = 0.022470312992688393, marker error: RMS = 0.026094416558643575, max = 0.056468008761126745 (RPSI)
+[2026-12-09 20:53:17.459] [info] Frame 35 (t = 23.955):	 total squared error = 0.023590476355954793, marker error: RMS = 0.02673692053841313, max = 0.0535007148794872 (RPSI)
+[2026-12-09 20:53:17.477] [info] Frame 36 (t = 23.96):	 total squared error = 0.022302462452033472, marker error: RMS = 0.02599677279040931, max = 0.05997139343661488 (RPSI)
+[2026-12-09 20:53:17.481] [info] Frame 37 (t = 23.965):	 total squared error = 0.02239604956137646, marker error: RMS = 0.02605126040187997, max = 0.056834405568400706 (RPSI)
+[2026-12-09 20:53:17.482] [info] Frame 38 (t = 23.97):	 total squared error = 0.023051494542677627, marker error: RMS = 0.026429720726048125, max = 0.05467834779372987 (RPSI)
+[2026-12-09 20:53:17.490] [info] Frame 39 (t = 23.975):	 total squared error = 0.022996139425448488, marker error: RMS = 0.026397967911604016, max = 0.05713192812760049 (RPSI)
+[2026-12-09 20:53:17.491] [info] Frame 40 (t = 23.98):	 total squared error = 0.023275313689868654, marker error: RMS = 0.02655772083701133, max = 0.05548054628879376 (RPSI)
+[2026-12-09 20:53:17.495] [info] Frame 41 (t = 23.985):	 total squared error = 0.023327819741567467, marker error: RMS = 0.026587659327822515, max = 0.053890294272576716 (RPSI)
+[2026-12-09 20:53:17.502] [info] Frame 42 (t = 23.99):	 total squared error = 0.02277052069925219, marker error: RMS = 0.02626815141507331, max = 0.05975784316037145 (RPSI)
+[2026-12-09 20:53:17.504] [info] Frame 43 (t = 23.995):	 total squared error = 0.022895052778055563, marker error: RMS = 0.026339883790990722, max = 0.05883546395188817 (RPSI)
+[2026-12-09 20:53:17.506] [info] Frame 44 (t = 24):	 total squared error = 0.022874008208942264, marker error: RMS = 0.026327775521440118, max = 0.05716306495425167 (RPSI)
+[2026-12-09 20:53:17.508] [info] Frame 45 (t = 24.005):	 total squared error = 0.023171134001575087, marker error: RMS = 0.026498218351528952, max = 0.05672454296385675 (RPSI)
+[2026-12-09 20:53:17.509] [info] Frame 46 (t = 24.01):	 total squared error = 0.023532208635120507, marker error: RMS = 0.026703880455231373, max = 0.05657585205990507 (RPSI)
+[2026-12-09 20:53:17.510] [info] Frame 47 (t = 24.015):	 total squared error = 0.023902453976497665, marker error: RMS = 0.026913134101523663, max = 0.056537686806918654 (RPSI)
+[2026-12-09 20:53:17.511] [info] Frame 48 (t = 24.02):	 total squared error = 0.024308278494117007, marker error: RMS = 0.027140642951516962, max = 0.056276087457225475 (RPSI)
+[2026-12-09 20:53:17.518] [info] Frame 49 (t = 24.025):	 total squared error = 0.023890423919819843, marker error: RMS = 0.026906360586198583, max = 0.05597737062270252 (RPSI)
+[2026-12-09 20:53:17.520] [info] Frame 50 (t = 24.03):	 total squared error = 0.024075104937206673, marker error: RMS = 0.027010157986594754, max = 0.05642259779563393 (RPSI)
+[2026-12-09 20:53:17.521] [info] Frame 51 (t = 24.035):	 total squared error = 0.024276293501995408, marker error: RMS = 0.027122781155999184, max = 0.05674223859230119 (RPSI)
+[2026-12-09 20:53:17.525] [info] Frame 52 (t = 24.04):	 total squared error = 0.02414080957066499, marker error: RMS = 0.027046990293922633, max = 0.055896183954313554 (RPSI)
+[2026-12-09 20:53:17.526] [info] Frame 53 (t = 24.045):	 total squared error = 0.024354803596088367, marker error: RMS = 0.027166603604363525, max = 0.05650947228067382 (RPSI)
+[2026-12-09 20:53:17.531] [info] Frame 54 (t = 24.05):	 total squared error = 0.024248430898636528, marker error: RMS = 0.027107211887656742, max = 0.05562469792470858 (RPSI)
+[2026-12-09 20:53:17.532] [info] Frame 55 (t = 24.055):	 total squared error = 0.02445270409997106, marker error: RMS = 0.02722115047775271, max = 0.056483792842257706 (RPSI)
+[2026-12-09 20:53:17.539] [info] Frame 56 (t = 24.06):	 total squared error = 0.0241166015555505, marker error: RMS = 0.027033425749319204, max = 0.060755878873759446 (LSHO)
+[2026-12-09 20:53:17.543] [info] Frame 57 (t = 24.065):	 total squared error = 0.023539244987104205, marker error: RMS = 0.026707872512700685, max = 0.05868408769116131 (LSHO)
+[2026-12-09 20:53:17.547] [info] Frame 58 (t = 24.07):	 total squared error = 0.02373845420515026, marker error: RMS = 0.026820646843910487, max = 0.05901328507520927 (LSHO)
+[2026-12-09 20:53:17.549] [info] Frame 59 (t = 24.075):	 total squared error = 0.023953397570822228, marker error: RMS = 0.026941798983162915, max = 0.06025198775500108 (LSHO)
+[2026-12-09 20:53:17.550] [info] Frame 60 (t = 24.08):	 total squared error = 0.024260127682293773, marker error: RMS = 0.027113748990354184, max = 0.061810874488666574 (LSHO)
+[2026-12-09 20:53:17.553] [info] Frame 61 (t = 24.085):	 total squared error = 0.023961398557936133, marker error: RMS = 0.02694629819853045, max = 0.06208642055466364 (LSHO)
+[2026-12-09 20:53:17.555] [info] Frame 62 (t = 24.09):	 total squared error = 0.02420433829714329, marker error: RMS = 0.027082555213331146, max = 0.06316408291517993 (LSHO)
+[2026-12-09 20:53:17.558] [info] Frame 63 (t = 24.095):	 total squared error = 0.024140113744966264, marker error: RMS = 0.02704660049492932, max = 0.06349907830328717 (LSHO)
+[2026-12-09 20:53:17.560] [info] Frame 64 (t = 24.1):	 total squared error = 0.024394684929946217, marker error: RMS = 0.02718883735405096, max = 0.06467401996397847 (LSHO)
+[2026-12-09 20:53:17.563] [info] Frame 65 (t = 24.105):	 total squared error = 0.024332031493065273, marker error: RMS = 0.027153900045272402, max = 0.06500470520333021 (LSHO)
+[2026-12-09 20:53:17.564] [info] Frame 66 (t = 24.11):	 total squared error = 0.02459403865723007, marker error: RMS = 0.02729970510287504, max = 0.06622062626508064 (LSHO)
+[2026-12-09 20:53:17.567] [info] Frame 67 (t = 24.115):	 total squared error = 0.024508905857043992, marker error: RMS = 0.02725241488162326, max = 0.06631021391704484 (LSHO)
+[2026-12-09 20:53:17.574] [info] Frame 68 (t = 24.12):	 total squared error = 0.02391111049258754, marker error: RMS = 0.026918007092576263, max = 0.06286465931290404 (LSHO)
+[2026-12-09 20:53:17.577] [info] Frame 69 (t = 24.125):	 total squared error = 0.023749835817973436, marker error: RMS = 0.026827075772138182, max = 0.06287873261473527 (LSHO)
+[2026-12-09 20:53:17.579] [info] Frame 70 (t = 24.13):	 total squared error = 0.02393169930626742, marker error: RMS = 0.026929593559517954, max = 0.06403190346408097 (LSHO)
+[2026-12-09 20:53:17.581] [info] Frame 71 (t = 24.135):	 total squared error = 0.023827873398552992, marker error: RMS = 0.02687111403818459, max = 0.06397429740308146 (LSHO)
+[2026-12-09 20:53:17.583] [info] Frame 72 (t = 24.14):	 total squared error = 0.024023793023910646, marker error: RMS = 0.026981358898270715, max = 0.06505819748868324 (LSHO)
+[2026-12-09 20:53:17.586] [info] Frame 73 (t = 24.145):	 total squared error = 0.023894278513369054, marker error: RMS = 0.026908531098141873, max = 0.06486461034572714 (LSHO)
+[2026-12-09 20:53:17.588] [info] Frame 74 (t = 24.15):	 total squared error = 0.02408963423044013, marker error: RMS = 0.027018307054179826, max = 0.06580311753446902 (LSHO)
+[2026-12-09 20:53:17.590] [info] Frame 75 (t = 24.155):	 total squared error = 0.02394732358359097, marker error: RMS = 0.026938382880752686, max = 0.06541113951477605 (LSHO)
+[2026-12-09 20:53:17.592] [info] Frame 76 (t = 24.16):	 total squared error = 0.023846757314631054, marker error: RMS = 0.026881759792362448, max = 0.06494462978165089 (LSHO)
+[2026-12-09 20:53:17.594] [info] Frame 77 (t = 24.165):	 total squared error = 0.024006806214836477, marker error: RMS = 0.026971818185045775, max = 0.0656235721016577 (LSHO)
+[2026-12-09 20:53:17.595] [info] Frame 78 (t = 24.17):	 total squared error = 0.02419289446092742, marker error: RMS = 0.02707615212631768, max = 0.06604642690670846 (LSHO)
+[2026-12-09 20:53:17.596] [info] Frame 79 (t = 24.175):	 total squared error = 0.024488083782419786, marker error: RMS = 0.02724083598059743, max = 0.0672338944440474 (LSHO)
+[2026-12-09 20:53:17.600] [info] InverseKinematicsTool completed 80 frames in 433 millisecond(s).
