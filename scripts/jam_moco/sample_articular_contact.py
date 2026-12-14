@@ -21,12 +21,16 @@ matching the exact input/output conventions of
       that frame (`calcTargetAppliedContactForce/Moment`), i.e. exactly what
       `SmoothSurrogateArticularContactForce::computeForce` applies to `target_frame`.
 
-Force-targeted sampling (`--target-force-coord knee_ty_r`):
+Force-targeted sampling:
   Independent box sampling puts most poses deep in cartilage interpenetration
-  (tens of kN). With this option each pose's search coordinate is instead moved
-  inside its bounds (Illinois root find, ~9 contact evaluations per pose) until
+  (tens of kN) or out of contact. With `--target-force-coord` each pose is moved
+  along a search line (Illinois root find, ~5 contact evaluations per pose) until
   |F| matches a target drawn as F_max * u**gamma, and a fraction of poses are
   placed just out of contact, so the dataset covers the physiological range.
+    Axis mode   (TFJ): --target-force-coord knee_ty_r
+    Radial mode (PFJ): --target-force-coord pf_tx_r pf_ty_r --radial-center CX CY
+                       (rays from the centre of the arc the patella rides on; the
+                       angle replaces the sampled pf_tx/pf_ty, the radius is searched)
 
 Example (inside opensim_jam_moco.sif on HPC):
   python3 scripts/jam_moco/sample_articular_contact.py \\
@@ -203,8 +207,6 @@ def _init_worker(
     if search_cfg is not None:
         _WORKER_STATE.update(
             {
-                "search_idx": int(search_cfg["idx"]),
-                "search_bounds": (float(search_cfg["lo"]), float(search_cfg["hi"])),
                 "search_rtol": float(search_cfg["rtol"]),
                 "search_max_iter": int(search_cfg["max_iter"]),
             }
@@ -267,50 +269,54 @@ def _h(force: float, seek: float) -> float:
 
 
 def _search_target_force(
-    q_row: np.ndarray, target: float, gap: float
+    q0: np.ndarray, v: np.ndarray, s_lo: float, s_hi: float, target: float, gap: float
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, bool]:
-    """Move the search coordinate within its bounds until |F| ~= target.
+    """Move the pose along the line q(s) = q0 + s*v, s in [s_lo, s_hi], until |F| ~= target.
+
+    Axis mode: v is a unit vector on one coordinate and q0 has that coordinate zeroed,
+    so s is the coordinate value. Radial mode: v points from an arc centre in two
+    translation coordinates and s is the radius.
 
     target >= 0: Illinois (regula falsi) root find on |F|**p - target**p
-                 inside the bracket [shallow end, deep end] of the search coordinate.
-    target <  0: no-contact sample: find contact onset (|F| ~ a few N), then back the
-                 search coordinate off toward the shallow end by `gap`.
+                 between the shallow and deep ends of the line.
+    target <  0: no-contact sample: find contact onset (|F| ~ a few N), then step
+                 `gap` further toward the shallow end.
 
     Returns (q_final, x, y, diag, n_evals, hit) where `hit` says the target was reached
-    within tolerance (always True for no-contact samples that end out of contact).
+    within tolerance (for no-contact samples: that the pose ended out of contact).
     """
-    k = _WORKER_STATE["search_idx"]
-    lo, hi = _WORKER_STATE["search_bounds"]
     rtol = _WORKER_STATE["search_rtol"]
     max_iter = _WORKER_STATE["search_max_iter"]
 
     evals = 0
     cands: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+    s_of: list[float] = []
 
-    def evaluate(val: float) -> float:
+    def evaluate(sv: float) -> float:
         nonlocal evals
-        q = q_row.copy()
-        q[k] = val
+        q = q0 + sv * v
         x, y, d = _eval_pose(q)
         evals += 1
         cands.append((q, x, y, d))
+        s_of.append(sv)
         return _force_mag(y)
 
-    f_lo = evaluate(lo)
-    f_hi = evaluate(hi)
+    f_lo = evaluate(s_lo)
+    f_hi = evaluate(s_hi)
     if max(f_lo, f_hi) <= 0.0:
-        # This pose never contacts anywhere along the search coordinate: keep the
-        # shallow-end evaluation as a genuine no-contact sample.
+        # This pose never contacts anywhere along the line: keep the first-end
+        # evaluation as a genuine no-contact sample.
         q, x, y, d = cands[0]
         return q, x, y, d, evals, target < 0.0
 
     # Deep end = end with the larger contact force.
     if f_hi >= f_lo:
-        s, f_s, dp, f_d = lo, f_lo, hi, f_hi
+        s, f_s, dp, f_d = s_lo, f_lo, s_hi, f_hi
         i_s, i_d = 0, 1
     else:
-        s, f_s, dp, f_d = hi, f_hi, lo, f_lo
+        s, f_s, dp, f_d = s_hi, f_hi, s_lo, f_lo
         i_s, i_d = 1, 0
+    shallow_end = s
 
     seek = target if target >= 0.0 else 5.0
     tol = rtol * seek + 2.0
@@ -352,32 +358,33 @@ def _search_target_force(
     if target >= 0.0:
         return q, x, y, d, evals, abs(_force_mag(y) - target) <= rtol * target + 2.0
 
-    # No-contact sample: step from onset back toward the shallow end, then re-evaluate.
-    shallow_end = lo if f_hi >= f_lo else hi
-    direction = 1.0 if shallow_end > q[k] else -1.0
-    val = float(np.clip(q[k] + direction * gap, min(lo, hi), max(lo, hi)))
-    f_nc = evaluate(val)
+    # No-contact sample: step from onset further toward the shallow end, then re-evaluate.
+    s_best = s_of[best_i]
+    direction = 1.0 if shallow_end > s_best else -1.0
+    sv = float(np.clip(s_best + direction * gap, min(s_lo, s_hi), max(s_lo, s_hi)))
+    f_nc = evaluate(sv)
     q, x, y, d = cands[-1]
     return q, x, y, d, evals, f_nc <= 0.0
 
 
 def _eval_batch(
-    batch: np.ndarray | tuple[np.ndarray, np.ndarray, np.ndarray],
+    batch: np.ndarray | tuple[np.ndarray, ...],
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Evaluate a chunk of coordinate rows.
 
-    `batch` is either a coordinate array (plain mode) or (coords, targets, gaps) for
-    force-targeted mode, where targets are NaN (plain eval), >= 0 (target |F| in N),
-    or < 0 (no-contact sample).
+    `batch` is either a coordinate array (plain mode) or the tuple
+    (coords, targets, gaps, line_q0, line_v, s_lo, s_hi) for force-targeted mode, where
+    targets are NaN (plain eval of `coords`), >= 0 (target |F| in N) or < 0 (no-contact
+    sample), and the line arrays define each pose's search line (see _search_target_force).
 
     Returns (X_pose, Y_targets, diag, Q_final, n_evals, hit).
     """
     if isinstance(batch, tuple):
-        coord_batch, targets, gaps = batch
+        coord_batch, targets, gaps, line_q0, line_v, s_lo, s_hi = batch
     else:
         coord_batch = batch
         targets = np.full(coord_batch.shape[0], np.nan)
-        gaps = np.zeros(coord_batch.shape[0])
+        gaps = line_q0 = line_v = s_lo = s_hi = None
 
     n = coord_batch.shape[0]
     X = np.empty((n, 6), dtype=np.float64)
@@ -390,10 +397,17 @@ def _eval_batch(
     for row_idx in range(n):
         q_row = np.asarray(coord_batch[row_idx], dtype=np.float64)
         tgt = float(targets[row_idx])
-        if np.isnan(tgt) or "search_idx" not in _WORKER_STATE:
+        if np.isnan(tgt) or "search_rtol" not in _WORKER_STATE:
             X[row_idx], Y[row_idx], diag[row_idx] = _eval_pose(q_row)
             continue
-        q, x, y, d, ne, ok = _search_target_force(q_row, tgt, float(gaps[row_idx]))
+        q, x, y, d, ne, ok = _search_target_force(
+            np.asarray(line_q0[row_idx], dtype=np.float64),
+            np.asarray(line_v[row_idx], dtype=np.float64),
+            float(s_lo[row_idx]),
+            float(s_hi[row_idx]),
+            tgt,
+            float(gaps[row_idx]),
+        )
         Q[row_idx], X[row_idx], Y[row_idx], diag[row_idx] = q, x, y, d
         n_evals[row_idx] = ne
         hit[row_idx] = ok
@@ -426,6 +440,80 @@ def _smoke_check_conventions(coord_rows: np.ndarray) -> None:
         f"max |M_applied - M_stats| = {worst_m:.3g} N*m",
         flush=True,
     )
+
+
+def _build_search_lines(
+    all_coords: np.ndarray,
+    coord_names: list[str],
+    search_coords: list[str],
+    bounds_map: dict[str, list[float]],
+    args: argparse.Namespace,
+    rng: np.random.Generator,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, str]:
+    """Per-pose search lines q(s) = q0 + s*v for force-targeted sampling.
+
+    Returns (q0, v, s_lo, s_hi, valid, description). Rows with an empty line
+    (radial ray that leaves the bounds box before R_LO) have valid = False.
+    """
+    for c in search_coords:
+        if c not in coord_names:
+            raise ValueError(f"--target-force-coord '{c}' is not in --coords.")
+    n = len(all_coords)
+    q0 = np.array(all_coords, dtype=np.float64, copy=True)
+    v = np.zeros_like(q0)
+
+    if len(search_coords) == 1:
+        if args.radial_center is not None:
+            raise ValueError("--radial-center needs two --target-force-coord coordinates.")
+        c = search_coords[0]
+        k = coord_names.index(c)
+        lo, hi = float(bounds_map[c][0]), float(bounds_map[c][1])
+        q0[:, k] = 0.0
+        v[:, k] = 1.0
+        return (
+            q0, v, np.full(n, lo), np.full(n, hi), np.ones(n, dtype=bool),
+            f"axis '{c}' in [{lo:g}, {hi:g}]",
+        )
+
+    if len(search_coords) != 2 or args.radial_center is None:
+        raise ValueError(
+            "Radial force-targeted sampling needs exactly two --target-force-coord "
+            "coordinates and --radial-center."
+        )
+    c1, c2 = search_coords
+    k1, k2 = coord_names.index(c1), coord_names.index(c2)
+    cx, cy = args.radial_center
+    a_lo, a_hi = np.deg2rad(args.radial_angle_range[0]), np.deg2rad(args.radial_angle_range[1])
+    # Stratified angles so the arc is covered evenly.
+    phi = a_lo + (rng.permutation(n) + rng.uniform(size=n)) / n * (a_hi - a_lo)
+    d1, d2 = np.cos(phi), np.sin(phi)
+    q0[:, k1] = cx
+    q0[:, k2] = cy
+    v[:, k1] = d1
+    v[:, k2] = d2
+
+    r_lo, r_hi = args.radial_radius_range
+    s_lo = np.full(n, float(r_lo))
+    s_hi = np.full(n, float(r_hi))
+    # Clip the ray to the bounds box of both coordinates (Moco cannot leave it either).
+    for k, c, cen, d in ((k1, c1, cx, d1), (k2, c2, cy, d2)):
+        lo, hi = float(bounds_map[c][0]), float(bounds_map[c][1])
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t_a = (lo - cen) / d
+            t_b = (hi - cen) / d
+        t_min = np.where(np.abs(d) > 1e-12, np.minimum(t_a, t_b), -np.inf)
+        t_max = np.where(np.abs(d) > 1e-12, np.maximum(t_a, t_b), np.inf)
+        inside = (np.abs(d) > 1e-12) | ((cen >= lo) & (cen <= hi))
+        s_lo = np.maximum(s_lo, t_min)
+        s_hi = np.minimum(s_hi, t_max)
+        s_hi = np.where(inside, s_hi, -np.inf)
+    valid = s_hi > s_lo + 1e-6
+    desc = (
+        f"radial in ({c1}, {c2}) about ({cx:g}, {cy:g}), angles "
+        f"[{args.radial_angle_range[0]:g}, {args.radial_angle_range[1]:g}] deg, "
+        f"radius [{r_lo:g}, {r_hi:g}] m"
+    )
+    return q0, v, s_lo, s_hi, valid, desc
 
 
 def parse_args() -> argparse.Namespace:
@@ -472,11 +560,38 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--target-force-coord",
+        nargs="+",
         default=None,
         help=(
-            "Force-targeted sampling: coordinate searched (within its --bounds-json range) "
-            "so each pose hits a drawn target |F|, e.g. knee_ty_r. Omit for plain sampling."
+            "Force-targeted sampling. One coordinate (axis mode, e.g. knee_ty_r): it is "
+            "searched within its --bounds-json range. Two translation coordinates with "
+            "--radial-center (radial mode, e.g. pf_tx_r pf_ty_r): the pose is moved along a "
+            "ray from the centre at a sampled angle. Omit for plain sampling."
         ),
+    )
+    parser.add_argument(
+        "--radial-center",
+        type=float,
+        nargs=2,
+        default=None,
+        metavar=("C1", "C2"),
+        help="Radial mode: arc centre in the two --target-force-coord coordinates (m).",
+    )
+    parser.add_argument(
+        "--radial-angle-range",
+        type=float,
+        nargs=2,
+        default=[-105.0, 30.0],
+        metavar=("DEG_LO", "DEG_HI"),
+        help="Radial mode: ray angles atan2(d2, d1) sampled uniformly in this range, degrees (default -105 30).",
+    )
+    parser.add_argument(
+        "--radial-radius-range",
+        type=float,
+        nargs=2,
+        default=[0.012, 0.050],
+        metavar=("R_LO", "R_HI"),
+        help="Radial mode: search bracket along the ray (m), also clipped to --bounds-json (default 0.012 0.050).",
     )
     parser.add_argument(
         "--target-force-max",
@@ -562,42 +677,44 @@ def main() -> None:
         high = np.array([bounds_map[c][1] for c in args.coords], dtype=np.float64)
         all_coords = np.clip(all_coords, low, high)
 
-    # Force-targeted sampling: draw a target |F| (or a no-contact flag) per pose; the
-    # search coordinate's sampled value is then replaced by the value that hits it.
+    # Force-targeted sampling: draw a target |F| (or a no-contact flag) per pose and a
+    # search line per pose; the pose is then moved along its line until it hits the target.
     search_cfg: dict[str, Any] | None = None
-    targets = np.full(len(all_coords), np.nan)
-    gaps = np.zeros(len(all_coords))
+    n_all = len(all_coords)
+    targets = np.full(n_all, np.nan)
+    gaps = np.zeros(n_all)
+    line_q0 = np.array(all_coords, dtype=np.float64, copy=True)
+    line_v = np.zeros_like(line_q0)
+    s_lo = np.zeros(n_all)
+    s_hi = np.zeros(n_all)
     if args.target_force_coord is not None:
         if args.bounds_json is None:
             raise ValueError("--target-force-coord requires --bounds-json (its search range).")
-        if args.target_force_coord not in args.coords:
-            raise ValueError(f"--target-force-coord '{args.target_force_coord}' is not in --coords.")
         bounds_map = json.loads(args.bounds_json.read_text(encoding="utf-8"))
-        k = args.coords.index(args.target_force_coord)
-        search_cfg = {
-            "idx": k,
-            "lo": float(bounds_map[args.target_force_coord][0]),
-            "hi": float(bounds_map[args.target_force_coord][1]),
-            "rtol": args.search_rtol,
-            "max_iter": args.search_max_iter,
-        }
-        n_all = len(all_coords)
+        line_q0, line_v, s_lo, s_hi, valid, desc = _build_search_lines(
+            all_coords, args.coords, args.target_force_coord, bounds_map, args, rng
+        )
+        search_cfg = {"rtol": args.search_rtol, "max_iter": args.search_max_iter}
         no_contact = rng.uniform(size=n_all) < args.no_contact_fraction
         targets = args.target_force_max * rng.uniform(size=n_all) ** args.target_force_gamma
         targets[no_contact] = -1.0
+        targets[~valid] = np.nan  # empty search line: plain evaluation of the sampled pose
         gaps = rng.uniform(0.0, args.no_contact_gap, size=n_all)
         print(
-            f"Force-targeted sampling on '{args.target_force_coord}' in "
-            f"[{search_cfg['lo']:g}, {search_cfg['hi']:g}]: targets = "
+            f"Force-targeted sampling ({desc}): targets = "
             f"{args.target_force_max:g} N * u^{args.target_force_gamma:g}, "
-            f"{int(no_contact.sum())} no-contact poses.",
+            f"{int((no_contact & valid).sum())} no-contact poses, "
+            f"{int((~valid).sum())} poses with an empty search line (plain eval).",
             flush=True,
         )
 
-    n_workers = max(1, min(args.workers, len(all_coords)))
+    n_workers = max(1, min(args.workers, n_all))
     n_chunks = n_workers * 4 if n_workers > 1 else 1
-    idx_chunks = np.array_split(np.arange(len(all_coords)), n_chunks)
-    batches = [(all_coords[ix], targets[ix], gaps[ix]) for ix in idx_chunks]
+    idx_chunks = np.array_split(np.arange(n_all), n_chunks)
+    batches = [
+        (all_coords[ix], targets[ix], gaps[ix], line_q0[ix], line_v[ix], s_lo[ix], s_hi[ix])
+        for ix in idx_chunks
+    ]
 
     print(
         f"Sampling {len(all_coords)} poses for {args.contact_force} "
@@ -613,7 +730,7 @@ def main() -> None:
     else:
         # Fail-fast 1-pose smoke test in main process so Pool never hangs respawning workers
         _init_worker(*init_args)
-        _eval_batch((all_coords[:1], targets[:1], gaps[:1]))
+        _eval_batch(tuple(arr[:1] for arr in batches[0]))
         _smoke_check_conventions(all_coords[: min(len(all_coords), 200)])
         _WORKER_STATE.clear()
 

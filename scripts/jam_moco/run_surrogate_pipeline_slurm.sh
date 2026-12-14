@@ -17,8 +17,12 @@ SIF_IMAGE="${SIF_IMAGE:-${PWD}/opensim_jam_moco.sif}"
 MODEL_FILE="${MODEL_FILE:-/work/data/scherpereel_ab05/lenhart2015_AB05_scaled.osim}"
 OUT_DIR="${OUT_DIR:-/work/surrogates}"
 NUM_SAMPLES="${NUM_SAMPLES:-15000}"
-# Force-targeted sampling: the search coordinate is moved within its bounds so each pose
-# hits a drawn contact force in [0, TARGET_FORCE_MAX] N (set TARGET_COORD="" for plain LHS).
+# Force-targeted sampling: each pose is moved along a search line so it hits a drawn
+# contact force in [0, TARGET_FORCE_MAX] N (set TARGET_COORD="" for plain LHS).
+#   TFJ: axis search on knee_ty_r.
+#   PFJ: radial search in (pf_tx_r, pf_ty_r) about RADIAL_CENTER, the arc the patella's
+#        contact-onset points lie on (fitted from the first PFJ run: radius 29.5 mm,
+#        scatter 2.7 mm). Contact only occurred for pf_ty < 0, i.e. angles below ~+14 deg.
 TARGET_FORCE_MAX="${TARGET_FORCE_MAX:-10000}"
 
 if [[ "${JOINT}" == "tfj" ]]; then
@@ -35,9 +39,11 @@ elif [[ "${JOINT}" == "pfj" ]]; then
     COORDS=(pf_tx_r pf_ty_r pf_tz_r pf_flex_r pf_rot_r pf_tilt_r)
     SAMPLES_OUT="${OUT_DIR}/pfj_samples.npz"
     SURROGATE_OUT="${OUT_DIR}/pfj_surrogate.json"
-    # Compression axis for the patella not yet chosen: plain LHS unless TARGET_COORD is set.
-    TARGET_COORD="${TARGET_COORD-}"
-    MAX_FORCE="${MAX_FORCE:-25000}"
+    TARGET_COORD="${TARGET_COORD-pf_tx_r pf_ty_r}"
+    RADIAL_CENTER="${RADIAL_CENTER:-0.0297 -0.0070}"
+    RADIAL_ANGLE_RANGE="${RADIAL_ANGLE_RANGE:--105 30}"
+    RADIAL_RADIUS_RANGE="${RADIAL_RADIUS_RANGE:-0.012 0.050}"
+    MAX_FORCE="${MAX_FORCE:-15000}"
 else
     echo "Unknown JOINT='${JOINT}'. Expected 'tfj' or 'pfj'." >&2
     exit 1
@@ -45,7 +51,14 @@ fi
 
 TARGET_ARGS=()
 if [[ -n "${TARGET_COORD}" ]]; then
-    TARGET_ARGS=(--target-force-coord "${TARGET_COORD}" --target-force-max "${TARGET_FORCE_MAX}")
+    read -r -a TARGET_COORD_ARR <<< "${TARGET_COORD}"
+    TARGET_ARGS=(--target-force-coord "${TARGET_COORD_ARR[@]}" --target-force-max "${TARGET_FORCE_MAX}")
+    if [[ ${#TARGET_COORD_ARR[@]} -eq 2 ]]; then
+        read -r -a _C <<< "${RADIAL_CENTER}"
+        read -r -a _A <<< "${RADIAL_ANGLE_RANGE}"
+        read -r -a _R <<< "${RADIAL_RADIUS_RANGE}"
+        TARGET_ARGS+=(--radial-center "${_C[@]}" --radial-angle-range "${_A[@]}" --radial-radius-range "${_R[@]}")
+    fi
 fi
 
 export OPENBLAS_NUM_THREADS=1
