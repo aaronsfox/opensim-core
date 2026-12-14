@@ -13822,7 +13822,7 @@
 						</SurfaceProperties>
 					</Appearance>
 					<!--Path to a Component that satisfies the Socket 'scale_frame' of type PhysicalFrame (description: When using the ScaleTool, the scale factors from this frame will be used to scale the mesh.).-->
-					<socket_scale_frame>/ground</socket_scale_frame>
+					<socket_scale_frame>/bodyset/femur_distal_r</socket_scale_frame>
 					<!--Path to triangle mesh geometry file representing the contact surface (supports .obj, .stl, .vtp).-->
 					<mesh_file>lenhart2015-R-femur-cartilage.stl</mesh_file>
 					<!--Uniform Elastic Modulus value for every triangle in mesh. The default value is 1000000.0 Pa.-->
@@ -13866,7 +13866,7 @@
 						</SurfaceProperties>
 					</Appearance>
 					<!--Path to a Component that satisfies the Socket 'scale_frame' of type PhysicalFrame (description: When using the ScaleTool, the scale factors from this frame will be used to scale the mesh.).-->
-					<socket_scale_frame>/ground</socket_scale_frame>
+					<socket_scale_frame>/bodyset/tibia_proximal_r</socket_scale_frame>
 					<!--Path to triangle mesh geometry file representing the contact surface (supports .obj, .stl, .vtp).-->
 					<mesh_file>lenhart2015-R-tibia-cartilage.stl</mesh_file>
 					<!--Uniform Elastic Modulus value for every triangle in mesh. The default value is 1000000.0 Pa.-->
@@ -13910,7 +13910,7 @@
 						</SurfaceProperties>
 					</Appearance>
 					<!--Path to a Component that satisfies the Socket 'scale_frame' of type PhysicalFrame (description: When using the ScaleTool, the scale factors from this frame will be used to scale the mesh.).-->
-					<socket_scale_frame>/ground</socket_scale_frame>
+					<socket_scale_frame>/bodyset/patella_r</socket_scale_frame>
 					<!--Path to triangle mesh geometry file representing the contact surface (supports .obj, .stl, .vtp).-->
 					<mesh_file>lenhart2015-R-patella-cartilage.stl</mesh_file>
 					<!--Uniform Elastic Modulus value for every triangle in mesh. The default value is 1000000.0 Pa.-->

@@ -760,6 +760,8 @@ def _add_scherpereel_markers_to_lenhart(
     if simplify_upper:
         simplify_upper_limb(model, lump_arms=True, weld_neckhead=True)
 
+    _connect_mesh_scale_frames(model)
+
     # Reference locations from lenhart2015.osim (verified directly from XML)
     # Format: name -> (parent_body_path, (x, y, z), fixed_during_marker_placement)
     scherpereel_markers: dict[str, tuple[str, tuple[float, float, float], bool]] = {
@@ -1065,8 +1067,35 @@ def _run_scale_tool(
     _check_contact_mesh_scaling(scaled_model_path)
 
 
+def _connect_mesh_scale_frames(model: Any) -> None:
+    """Point each Smith2018ContactMesh `scale_frame` socket at the body the mesh is on.
+
+    Upstream lenhart2015.osim ships with `socket_scale_frame` = /ground. Ground is
+    never in the ScaleTool's ScaleSet, so the cartilage meshes would keep
+    scale_factors = 1 while the bones they sit on are scaled.
+    """
+    import opensim as osim
+
+    model.finalizeConnections()
+    cg = model.updContactGeometrySet()
+    changed = False
+    for i in range(cg.getSize()):
+        mesh = osim.Smith2018ContactMesh.safeDownCast(cg.get(i))
+        if mesh is None:
+            continue
+        body_path = mesh.getFrame().findBaseFrame().getAbsolutePathString()
+        socket = mesh.updSocket("scale_frame")
+        current = socket.getConnecteePath()
+        if current != body_path:
+            print(f"  Contact mesh '{mesh.getName()}': scale_frame {current} -> {body_path}")
+            socket.setConnecteePath(body_path)
+            changed = True
+    if changed:
+        model.finalizeConnections()
+
+
 def _check_contact_mesh_scaling(scaled_model_path: Path) -> None:
-    """Warn if any Smith2018ContactMesh kept scale_factors = 1 after scaling.
+    """Fail if any Smith2018ContactMesh kept scale_factors = 1 (or <= 0) after scaling.
 
     Cartilage meshes are scaled through their `scale_frame` socket at ScaleTool time;
     unscaled meshes would make the contact model (and any surrogate trained on it)
@@ -1085,11 +1114,11 @@ def _check_contact_mesh_scaling(scaled_model_path: Path) -> None:
         sf = mesh.get_scale_factors()
         vals = [float(sf.get(k)) for k in range(3)]
         print(f"  Contact mesh '{mesh.getName()}' scale_factors = {[round(v, 4) for v in vals]}")
-        if all(abs(v - 1.0) < 1e-9 for v in vals):
+        if all(abs(v - 1.0) < 1e-9 for v in vals) or any(v <= 0.0 for v in vals):
             unscaled.append(mesh.getName())
     if unscaled:
-        print(
-            "WARNING: Smith2018ContactMesh(es) not scaled (scale_factors == 1): "
+        raise RuntimeError(
+            "Smith2018ContactMesh(es) not scaled (scale_factors == 1 or <= 0): "
             f"{', '.join(unscaled)}. Check their scale_frame sockets and the ScaleSet."
         )
 
