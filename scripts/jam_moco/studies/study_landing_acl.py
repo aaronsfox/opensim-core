@@ -633,9 +633,37 @@ def _solution_metrics(args, model, solution) -> dict[str, float]:
     return metrics
 
 
-def _write_metrics(path: Path, stage: str, acl_weight: float | None, metrics: dict[str, float]) -> None:
+def _unseal_if_failed(solution, label: str) -> bool:
+    """Return whether IPOPT converged. An unconverged MocoSolution is sealed and every
+    accessor (including write()) throws, so unseal it to keep the last iterate for
+    inspection and warm starts; metrics.json then records converged = false."""
+    if solution.success():
+        return True
+    print(
+        f"WARNING: {label} solve did not converge (status: {solution.getStatus()}, "
+        f"{solution.getNumIterations()} iterations). Saving the last iterate anyway; "
+        "treat its metrics with caution.",
+        flush=True,
+    )
+    solution.unseal()
+    return False
+
+
+def _write_metrics(
+    path: Path,
+    stage: str,
+    acl_weight: float | None,
+    metrics: dict[str, float],
+    *,
+    converged: bool = True,
+    solution=None,
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"stage": stage, "acl_weight": acl_weight, "metrics": metrics}
+    payload = {"stage": stage, "acl_weight": acl_weight, "converged": bool(converged), "metrics": metrics}
+    if solution is not None:
+        payload["ipopt_status"] = str(solution.getStatus())
+        payload["ipopt_iterations"] = int(solution.getNumIterations())
+        payload["solver_duration_s"] = float(solution.getSolverDuration())
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     print(f"Saved metrics to {path}", flush=True)
     for key, val in metrics.items():
@@ -694,10 +722,14 @@ def run_calibration(args, surrogate_map, passive_bounds) -> Path:
         **_common_study_kwargs(args, passive_bounds),
     )
     solution = study.solve()
+    converged = _unseal_if_failed(solution, "calibration")
     sto = stage_dir / CALIBRATION_STO_NAME
     solution.write(str(sto))
     print(f"Saved calibration solution to {sto}", flush=True)
-    _write_metrics(stage_dir / "metrics.json", "calibration", 0.0, _solution_metrics(args, model, solution))
+    _write_metrics(
+        stage_dir / "metrics.json", "calibration", 0.0,
+        _solution_metrics(args, model, solution), converged=converged, solution=solution,
+    )
     return sto
 
 
@@ -726,10 +758,14 @@ def run_predictive(args, surrogate_map, passive_bounds, acl_weight: float, calib
         **_common_study_kwargs(args, passive_bounds),
     )
     solution = study.solve()
+    converged = _unseal_if_failed(solution, f"predictive {tag}")
     sto = stage_dir / f"landing_predictive_{tag}_solution.sto"
     solution.write(str(sto))
     print(f"Saved predictive solution to {sto}", flush=True)
-    _write_metrics(stage_dir / "metrics.json", "predictive", acl_weight, _solution_metrics(args, model, solution))
+    _write_metrics(
+        stage_dir / "metrics.json", "predictive", acl_weight,
+        _solution_metrics(args, model, solution), converged=converged, solution=solution,
+    )
 
 
 def summarize_sweep(output_dir: Path) -> None:
@@ -738,6 +774,8 @@ def summarize_sweep(output_dir: Path) -> None:
     for metrics_path in sorted(output_dir.glob("predictive_w*/metrics.json")):
         payload = json.loads(metrics_path.read_text(encoding="utf-8"))
         runs[float(payload["acl_weight"])] = payload["metrics"]
+        if not payload.get("converged", True):
+            print(f"WARNING: {metrics_path.parent.name} did not converge; its comparisons are unreliable.")
     if not runs:
         print(f"No predictive_w*/metrics.json found under {output_dir}; nothing to summarize.")
         return

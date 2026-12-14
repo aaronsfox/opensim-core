@@ -35,6 +35,10 @@ read -ra WEIGHTS <<< "${ACL_WEIGHTS}"
 TASK_ID="${SLURM_ARRAY_TASK_ID:-0}"
 GOAL_WEIGHT="${WEIGHTS[$TASK_ID]}"
 THREADS="${SLURM_CPUS_PER_TASK:-1}"
+# Extra study_landing_acl.py options, e.g.
+#   EXTRA_ARGS="--mesh-intervals 50 --dynamics-mode implicit --max-iterations 3000"
+EXTRA_ARGS="${EXTRA_ARGS:-}"
+read -ra EXTRA <<< "${EXTRA_ARGS}"
 
 # Prevent BLAS/OpenMP oversubscription when MocoCasADiSolver runs parallel nodes
 export OPENBLAS_NUM_THREADS=1
@@ -83,6 +87,7 @@ if [[ "${STUDY}" == "landing_acl" ]]; then
         if [[ -n "${EXTERNAL_LOADS}" ]]; then
             LANDING_ARGS+=(--external-loads "${EXTERNAL_LOADS}")
         fi
+        LANDING_ARGS+=(${EXTRA[@]+"${EXTRA[@]}"})
     fi
     apptainer exec "${APPTAINER_ARGS[@]}" "${SIF_IMAGE}" \
         python3 -u /work/scripts/jam_moco/studies/study_landing_acl.py "${LANDING_ARGS[@]}"
