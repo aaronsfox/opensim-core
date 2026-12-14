@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -112,6 +113,7 @@ def _build_landing_study(
     contact_tracking_weight: float = 0.0,
     mediolateral_guard: bool = False,
     warm_start_guess_path: Path | None = None,
+    secondary_tracking_weight: float = 0.0,
 ):
     import opensim as osim
 
@@ -192,12 +194,43 @@ def _build_landing_study(
             tracking.setReference(ref_proc)
 
         tracking.setAllowUnusedReferences(True)
+        # Weak tracking of the passive knee secondary DOFs toward the reference (use the
+        # settled IK from settle_knee_guess.py). Without it nothing anchors them, so the
+        # optimizer trades tibial rotation against hip rotation freely (e.g. +18 deg of
+        # knee_rot at touchdown). Translations are scaled so 1 mm costs the same as 1 deg.
+        # Only the tibiofemoral secondaries: the PFJ coordinates sit at non-zero defaults in IK.
+        knee_secondary = {n for n in PASSIVE_KNEE_COORDS if n.startswith("knee_")}
+        secondary_ref_ok = False
+        if secondary_tracking_weight > 0.0:
+            ref_tab = osim.TimeSeriesTable(str(states_ref_path))
+            ref_labels = list(ref_tab.getColumnLabels())
+            peak = 0.0
+            for cname in knee_secondary:
+                if cname in ref_labels:
+                    col = ref_tab.getDependentColumn(cname)
+                    peak = max(peak, max(abs(float(col[r])) for r in range(col.size())))
+            secondary_ref_ok = peak > 1e-5
+            if not secondary_ref_ok:
+                print(
+                    "WARNING: --secondary-tracking-weight is set but the reference holds the knee "
+                    "secondary DOFs at 0 (unsettled IK); leaving them untracked. Pass the settled IK "
+                    "as --states-ref.",
+                    flush=True,
+                )
+        secondary_tracked = []
+        translational = getattr(osim.Coordinate, "Translational", 2)
         for i in range(coord_set.getSize()):
             c = coord_set.get(i)
             cname = c.getName()
             c_path = c.getAbsolutePathString()
             if cname in PASSIVE_KNEE_COORDS:
-                tracking.setWeightForState(f"{c_path}/value", 0.0)
+                w_sec = 0.0
+                if secondary_ref_ok and cname in knee_secondary:
+                    w_sec = secondary_tracking_weight * (
+                        (math.pi / 180.0 / 1e-3) ** 2 if c.getMotionType() == translational else 1.0
+                    )
+                    secondary_tracked.append(cname)
+                tracking.setWeightForState(f"{c_path}/value", w_sec)
                 tracking.setWeightForState(f"{c_path}/speed", 0.0)
             elif ground_contact and cname == "pelvis_ty":
                 tracking.setWeightForState(f"{c_path}/value", 0.0)
@@ -218,6 +251,12 @@ def _build_landing_study(
             elif cname in ("pelvis_tx", "pelvis_ty", "pelvis_tz"):
                 # Upweight translations (meters^2 vs radians^2) so pelvis trajectory tracks tightly
                 tracking.setWeightForState(f"{c_path}/value", 10.0)
+        if secondary_tracked:
+            print(
+                f"Weak secondary-DOF tracking (weight {secondary_tracking_weight:g}/rad^2, "
+                f"translations x{(math.pi / 180.0 / 1e-3) ** 2:.0f}): {', '.join(secondary_tracked)}",
+                flush=True,
+            )
         problem.addGoal(tracking)
 
     # 1b. Compliant foot-ground contact GRF tracking goal (Stage 1 firm, Stage 2 very light)
@@ -463,6 +502,16 @@ def parse_args() -> argparse.Namespace:
         help="Use 6-sphere-per-foot SmoothSphereHalfSpaceForce ground contact with ZERO pelvis residuals and MocoContactTrackingGoal.",
     )
     parser.add_argument(
+        "--secondary-tracking-weight",
+        type=float,
+        default=0.05,
+        help=(
+            "Per-state tracking weight (per rad^2; translations scaled so 1 mm = 1 deg) pulling the "
+            "passive knee secondary DOFs toward --states-ref. Only applied when the reference holds "
+            "non-zero (settled) secondary values; 0 disables (default: 0.05)."
+        ),
+    )
+    parser.add_argument(
         "--ground-y",
         type=float,
         default=0.0,
@@ -702,6 +751,7 @@ def _common_study_kwargs(args, passive_bounds) -> dict:
         passive_bounds=passive_bounds,
         ground_contact=args.ground_contact,
         external_loads_xml=args.external_loads,
+        secondary_tracking_weight=args.secondary_tracking_weight,
     )
 
 

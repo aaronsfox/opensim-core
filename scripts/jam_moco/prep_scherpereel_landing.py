@@ -1134,7 +1134,13 @@ def _run_ik_tool(
     ik_setup_xml: Path,
     simplify_upper: bool = True,
 ) -> None:
-    """Run InverseKinematicsTool on jump_1.trc with secondary knee/PFJ DOFs locked."""
+    """Run InverseKinematicsTool on jump_1.trc with secondary knee/PFJ DOFs locked.
+
+    The secondary DOFs are locked in the IK model itself (held at their default values)
+    rather than pinned with heavily weighted coordinate tasks. Weight-1000 coordinate
+    tasks made the IK objective badly scaled, so the solver stalled for several frames
+    at a time and then jumped (stair-stepped joint angles with 2.7 cm RMS marker error).
+    """
     import opensim as osim
 
     locked_coords = [
@@ -1148,15 +1154,6 @@ def _run_ik_tool(
             "arm_add_r", "arm_flex_r", "arm_rot_r", "elbow_flex_r", "pro_sup_r", "wrist_flex_r",
             "arm_add_l", "arm_flex_l", "arm_rot_l", "elbow_flex_l", "pro_sup_l", "wrist_flex_l",
         ])
-    coord_tasks = "\n".join(
-        f"""        <IKCoordinateTask name="{c}">
-          <apply>true</apply>
-          <weight>1000</weight>
-          <value_type>default_value</value_type>
-          <value>0</value>
-        </IKCoordinateTask>"""
-        for c in locked_coords
-    )
 
     # Higher weight on rigid-segment clusters + anatomical landmarks during dynamic landing
     marker_weights = [
@@ -1192,10 +1189,10 @@ def _run_ik_tool(
     <output_motion_file>{ik_abs}</output_motion_file>
     <report_errors>true</report_errors>
     <report_marker_locations>false</report_marker_locations>
+    <accuracy>1e-6</accuracy>
     <IKTaskSet>
       <objects>
 {marker_tasks}
-{coord_tasks}
       </objects>
     </IKTaskSet>
   </InverseKinematicsTool>
@@ -1205,12 +1202,50 @@ def _run_ik_tool(
     ik = osim.InverseKinematicsTool(str(ik_setup_xml.resolve()))
     # Keep ik_model alive in a local variable; setModel() stores a non-owning C++ reference.
     ik_model = osim.Model(scaled_abs)
+    coord_set = ik_model.updCoordinateSet()
+    locked = []
+    for name in locked_coords:
+        if coord_set.contains(name):
+            coord_set.get(name).set_locked(True)
+            locked.append(name)
     ik_model.finalizeConnections()
+    print(f"IK: locked {len(locked)} coordinate(s) at their default values: {', '.join(locked)}")
     ik.setModel(ik_model)
     ok = ik.run()
     if not ok:
         raise RuntimeError(f"OpenSim InverseKinematicsTool failed for {ik_setup_xml}")
     print(f"Inverse kinematics saved to {ik_output_sto}")
+    _report_ik_smoothness(ik_output_sto)
+
+
+def _report_ik_smoothness(ik_sto: Path) -> None:
+    """Flag IK stalls: frames where a moving joint angle does not change, then jumps."""
+    import opensim as osim
+
+    table = osim.TimeSeriesTable(str(ik_sto))
+    labels = list(table.getColumnLabels())
+    n = table.getNumRows()
+    in_deg = table.hasTableMetaDataKey("inDegrees") and (
+        str(table.getTableMetaDataString("inDegrees")).strip().lower() == "yes"
+    )
+    print("IK smoothness (frame-to-frame steps, deg):")
+    worst_stall = 0.0
+    for name in ("hip_flex_r", "knee_flex_r", "ankle_flex_r", "hip_flex_l", "lumbar_ext"):
+        if name not in labels:
+            continue
+        col = table.getDependentColumn(name)
+        q = np.array([float(col[i]) for i in range(n)])
+        if not in_deg:
+            q = np.degrees(q)
+        step = np.abs(np.diff(q))
+        moving = step.max() > 1.0
+        stall_frac = float(np.mean(step < 0.02 * step.max())) if moving else 0.0
+        worst_stall = max(worst_stall, stall_frac)
+        print(f"  {name:14s} median {np.median(step):6.3f}  max {step.max():6.3f}  "
+              f"near-zero steps {100 * stall_frac:5.1f}%")
+    if worst_stall > 0.25:
+        print("WARNING: IK joint angles hold for several frames and then jump (solver stalling). "
+              "Check marker weights / accuracy before using this IK as a tracking reference.")
 
 
 def parse_args() -> argparse.Namespace:
