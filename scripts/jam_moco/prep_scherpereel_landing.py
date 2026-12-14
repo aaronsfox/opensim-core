@@ -1059,7 +1059,9 @@ def _run_scale_tool(
 </OpenSimDocument>
 """
     scale_setup_xml.write_text(xml_text, encoding="utf-8")
-    tool = osim.ScaleTool(str(scale_setup_xml))
+    # Absolute path: ScaleTool chdirs into the setup file's directory and then also
+    # prefixes output files with that directory, so a relative path gets doubled.
+    tool = osim.ScaleTool(str(scale_setup_xml.resolve()))
     ok = tool.run()
     if not ok:
         raise RuntimeError(f"OpenSim ScaleTool failed for {scale_setup_xml}")
