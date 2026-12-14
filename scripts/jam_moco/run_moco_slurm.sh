@@ -26,6 +26,9 @@ GROUND_CONTACT="${GROUND_CONTACT:-1}"
 # Stage 1 GRF contact-tracking weight (Stage 2 uses this x --minimized-contact-scale)
 CONTACT_WEIGHT="${CONTACT_WEIGHT:-5e-3}"
 EXTERNAL_LOADS="${EXTERNAL_LOADS:-/work/data/scherpereel_ab05/jump_1_external_loads.xml}"
+# Kinematics reference / initial guess. Use the output of settle_knee_guess.py
+# (e.g. /work/data/scherpereel_ab05/jump_1_ik_settled.sto) to start from a settled knee.
+STATES_REF="${STATES_REF:-/work/data/scherpereel_ab05/jump_1_ik.sto}"
 SIF_IMAGE="${SIF_IMAGE:-${PWD}/opensim_jam_moco.sif}"
 # Optional: directory containing licensed libcoinhsl.so for IPOPT ma57
 HSL_DIR="${HSL_DIR:-}"
@@ -66,7 +69,7 @@ if [[ "${STUDY}" == "landing_acl" ]]; then
             --lock-upper-limb
             --surrogate tf_contact=/work/surrogates/tfj_surrogate.json
             --passive-bounds-json /work/scripts/jam_moco/configs/lenhart2015_tfj_bounds.json
-            --states-ref /work/data/scherpereel_ab05/jump_1_ik.sto
+            --states-ref "${STATES_REF}"
             --t0 "${T0:-23.7800}" --t1 "${T1:-24.1750}"
             --contact-tracking-weight "${CONTACT_WEIGHT}"
             --threads "${THREADS}"
