@@ -291,16 +291,18 @@ def main() -> None:
             col_of[name] = len(labels) - 1
             out_data = np.column_stack([out_data, vals])
 
-    out = osim.TimeSeriesTable()
-    out.setColumnLabels(labels)
-    for r in range(len(times)):
-        row = osim.RowVector(len(labels), 0.0)
-        for c in range(len(labels)):
-            row.set(c, float(out_data[r, c]))
-        out.appendRow(float(times[r]), row)
-    out.addTableMetaDataString("inDegrees", "yes" if in_deg else "no")
+    # Write the .sto as text (the RowVector setters differ between SWIG builds).
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    osim.STOFileAdapter.write(out, str(args.output))
+    with args.output.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write(f"{args.output.stem}\n")
+        fh.write("version=1\n")
+        fh.write(f"nRows={len(times)}\n")
+        fh.write(f"nColumns={len(labels) + 1}\n")
+        fh.write(f"inDegrees={'yes' if in_deg else 'no'}\n")
+        fh.write("endheader\n")
+        fh.write("time\t" + "\t".join(labels) + "\n")
+        for r in range(len(times)):
+            fh.write(f"{times[r]:.8f}\t" + "\t".join(f"{v:.10g}" for v in out_data[r]) + "\n")
     status = "OK" if worst < args.tol else "WARNING: some frames did not reach tolerance"
     print(f"Worst final scaled residual = {worst:.3f} ({status}).")
     print(f"Wrote settled IK to {args.output}")
