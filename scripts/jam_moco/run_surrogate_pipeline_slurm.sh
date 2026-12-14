@@ -16,7 +16,10 @@ JOINT="${JOINT:-tfj}"
 SIF_IMAGE="${SIF_IMAGE:-${PWD}/opensim_jam_moco.sif}"
 MODEL_FILE="${MODEL_FILE:-/work/data/scherpereel_ab05/lenhart2015_AB05_scaled.osim}"
 OUT_DIR="${OUT_DIR:-/work/surrogates}"
-NUM_SAMPLES="${NUM_SAMPLES:-20000}"
+NUM_SAMPLES="${NUM_SAMPLES:-15000}"
+# Force-targeted sampling: the search coordinate is moved within its bounds so each pose
+# hits a drawn contact force in [0, TARGET_FORCE_MAX] N (set TARGET_COORD="" for plain LHS).
+TARGET_FORCE_MAX="${TARGET_FORCE_MAX:-10000}"
 
 if [[ "${JOINT}" == "tfj" ]]; then
     CONTACT_FORCE="/forceset/tf_contact"
@@ -24,15 +27,25 @@ if [[ "${JOINT}" == "tfj" ]]; then
     COORDS=(knee_tx_r knee_ty_r knee_tz_r knee_add_r knee_rot_r knee_flex_r)
     SAMPLES_OUT="${OUT_DIR}/tfj_samples.npz"
     SURROGATE_OUT="${OUT_DIR}/tfj_surrogate.json"
+    TARGET_COORD="${TARGET_COORD-knee_ty_r}"
+    MAX_FORCE="${MAX_FORCE:-15000}"
 elif [[ "${JOINT}" == "pfj" ]]; then
     CONTACT_FORCE="/forceset/pf_contact"
     BOUNDS_JSON="/work/scripts/jam_moco/configs/lenhart2015_pfj_bounds.json"
     COORDS=(pf_tx_r pf_ty_r pf_tz_r pf_flex_r pf_rot_r pf_tilt_r)
     SAMPLES_OUT="${OUT_DIR}/pfj_samples.npz"
     SURROGATE_OUT="${OUT_DIR}/pfj_surrogate.json"
+    # Compression axis for the patella not yet chosen: plain LHS unless TARGET_COORD is set.
+    TARGET_COORD="${TARGET_COORD-}"
+    MAX_FORCE="${MAX_FORCE:-25000}"
 else
     echo "Unknown JOINT='${JOINT}'. Expected 'tfj' or 'pfj'." >&2
     exit 1
+fi
+
+TARGET_ARGS=()
+if [[ -n "${TARGET_COORD}" ]]; then
+    TARGET_ARGS=(--target-force-coord "${TARGET_COORD}" --target-force-max "${TARGET_FORCE_MAX}")
 fi
 
 export OPENBLAS_NUM_THREADS=1
@@ -49,6 +62,7 @@ apptainer exec --bind "${PWD}:/work" "${SIF_IMAGE}" \
         --bounds-json "${BOUNDS_JSON}" \
         --num-samples "${NUM_SAMPLES}" \
         --workers "${SLURM_CPUS_PER_TASK}" \
+        ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} \
         --output "${SAMPLES_OUT}"
 
 echo "=== Stage 2 (${JOINT}): Train C-infinity tanh-MLP surrogate & export JSON ==="
@@ -57,4 +71,5 @@ apptainer exec --bind "${PWD}:/work" "${SIF_IMAGE}" \
         --datasets "${SAMPLES_OUT}" \
         --hidden-dims 48 48 \
         --epochs 1500 \
+        --max-force "${MAX_FORCE}" \
         --output "${SURROGATE_OUT}"

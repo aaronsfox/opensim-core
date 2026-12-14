@@ -21,6 +21,13 @@ matching the exact input/output conventions of
       that frame (`calcTargetAppliedContactForce/Moment`), i.e. exactly what
       `SmoothSurrogateArticularContactForce::computeForce` applies to `target_frame`.
 
+Force-targeted sampling (`--target-force-coord knee_ty_r`):
+  Independent box sampling puts most poses deep in cartilage interpenetration
+  (tens of kN). With this option each pose's search coordinate is instead moved
+  inside its bounds (Illinois root find, ~9 contact evaluations per pose) until
+  |F| matches a target drawn as F_max * u**gamma, and a fraction of poses are
+  placed just out of contact, so the dataset covers the physiological range.
+
 Example (inside opensim_jam_moco.sif on HPC):
   python3 scripts/jam_moco/sample_articular_contact.py \\
       --model knee_6dof_jam.osim \\
@@ -144,7 +151,12 @@ def report_mesh_scale_factors(model) -> None:
         print(f"  mesh '{mesh.getName()}' scale_factors = {vals}{flag}", flush=True)
 
 
-def _init_worker(model_path: str, contact_force_path: str, coord_names: list[str]) -> None:
+def _init_worker(
+    model_path: str,
+    contact_force_path: str,
+    coord_names: list[str],
+    search_cfg: dict[str, Any] | None = None,
+) -> None:
     import opensim as osim
 
     osim.Logger.setLevelString("error")
@@ -188,10 +200,19 @@ def _init_worker(model_path: str, contact_force_path: str, coord_names: list[str
             "coords": coords,
         }
     )
+    if search_cfg is not None:
+        _WORKER_STATE.update(
+            {
+                "search_idx": int(search_cfg["idx"]),
+                "search_bounds": (float(search_cfg["lo"]), float(search_cfg["hi"])),
+                "search_rtol": float(search_cfg["rtol"]),
+                "search_max_iter": int(search_cfg["max_iter"]),
+            }
+        )
 
 
-def _eval_batch(coord_batch: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Evaluate a chunk of coordinate rows and return (X_pose, Y_targets, diag)."""
+def _eval_pose(q_row: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Set one coordinate row, realize, and return (x[6], y[9], diag[2])."""
     model = _WORKER_STATE["model"]
     state = _WORKER_STATE["state"]
     contact = _WORKER_STATE["contact"]
@@ -199,50 +220,185 @@ def _eval_batch(coord_batch: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.nda
     casting_frame = _WORKER_STATE["casting_frame"]
     coords = _WORKER_STATE["coords"]
 
+    for c_i, coord in enumerate(coords):
+        coord.setValue(state, float(q_row[c_i]), False)
+    model.realizeDynamics(state)
+
+    # Exact relative pose X_TC matching SmoothSurrogateArticularContactForce.cpp
+    X_TC = casting_frame.findTransformBetween(state, target_frame)
+    p = X_TC.p()
+    eul = X_TC.R().convertRotationToBodyFixedXYZ()
+    x = np.array(
+        [p.get(0), p.get(1), p.get(2), eul.get(0), eul.get(1), eul.get(2)], dtype=np.float64
+    )
+
+    # Ground truth: the wrench computeForce() actually applies to the target
+    # body, about the target mesh-frame origin, expressed in the target mesh frame
+    # (exactly what SmoothSurrogateArticularContactForce applies to target_frame).
+    F_T, M_T = target_applied_wrench(contact, state)
+    y = np.empty(9, dtype=np.float64)
+    y[0:3] = F_T
+    y[3:6] = M_T
+    y[6] = float(contact.getCastingTotalMeanPressure(state))
+    y[7] = float(contact.getCastingTotalSmoothMaxPressure(state))
+    y[8] = float(contact.getCastingTotalContactArea(state))
+    diag = np.array(
+        [
+            float(contact.getCastingTotalMaxPressure(state)),
+            float(contact.getCastingNumContactingTriangles(state)),
+        ],
+        dtype=np.float64,
+    )
+    return x, y, diag
+
+
+def _force_mag(y: np.ndarray) -> float:
+    return float(np.linalg.norm(y[0:3]))
+
+
+# Root finding works on |F|**_FORCE_POWER: elastic-foundation contact force grows roughly
+# as penetration**(1.2-2), so this transform is close to linear in the search coordinate
+# once in contact (and stays finite on the zero-force plateau).
+_FORCE_POWER = 0.6
+
+
+def _h(force: float, seek: float) -> float:
+    return force ** _FORCE_POWER - seek ** _FORCE_POWER
+
+
+def _search_target_force(
+    q_row: np.ndarray, target: float, gap: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, bool]:
+    """Move the search coordinate within its bounds until |F| ~= target.
+
+    target >= 0: Illinois (regula falsi) root find on |F|**p - target**p
+                 inside the bracket [shallow end, deep end] of the search coordinate.
+    target <  0: no-contact sample: find contact onset (|F| ~ a few N), then back the
+                 search coordinate off toward the shallow end by `gap`.
+
+    Returns (q_final, x, y, diag, n_evals, hit) where `hit` says the target was reached
+    within tolerance (always True for no-contact samples that end out of contact).
+    """
+    k = _WORKER_STATE["search_idx"]
+    lo, hi = _WORKER_STATE["search_bounds"]
+    rtol = _WORKER_STATE["search_rtol"]
+    max_iter = _WORKER_STATE["search_max_iter"]
+
+    evals = 0
+    cands: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+
+    def evaluate(val: float) -> float:
+        nonlocal evals
+        q = q_row.copy()
+        q[k] = val
+        x, y, d = _eval_pose(q)
+        evals += 1
+        cands.append((q, x, y, d))
+        return _force_mag(y)
+
+    f_lo = evaluate(lo)
+    f_hi = evaluate(hi)
+    if max(f_lo, f_hi) <= 0.0:
+        # This pose never contacts anywhere along the search coordinate: keep the
+        # shallow-end evaluation as a genuine no-contact sample.
+        q, x, y, d = cands[0]
+        return q, x, y, d, evals, target < 0.0
+
+    # Deep end = end with the larger contact force.
+    if f_hi >= f_lo:
+        s, f_s, dp, f_d = lo, f_lo, hi, f_hi
+        i_s, i_d = 0, 1
+    else:
+        s, f_s, dp, f_d = hi, f_hi, lo, f_lo
+        i_s, i_d = 1, 0
+
+    seek = target if target >= 0.0 else 5.0
+    tol = rtol * seek + 2.0
+    if f_s >= seek:
+        q, x, y, d = cands[i_s]
+        return q, x, y, d, evals, abs(f_s - seek) <= tol and target >= 0.0
+    if f_d <= seek:
+        q, x, y, d = cands[i_d]
+        return q, x, y, d, evals, abs(f_d - seek) <= tol and target >= 0.0
+
+    h_s = _h(f_s, seek)  # < 0
+    h_d = _h(f_d, seek)  # > 0
+    best_i = i_s if abs(h_s) < abs(h_d) else i_d
+    best_h = min(abs(h_s), abs(h_d))
+    side = 0
+    for _ in range(max_iter):
+        t = s - h_s * (dp - s) / (h_d - h_s)
+        # Keep the new point strictly inside the bracket.
+        a, b = min(s, dp), max(s, dp)
+        t = min(max(t, a + 0.02 * (b - a)), b - 0.02 * (b - a))
+        f_t = evaluate(t)
+        h_t = _h(f_t, seek)
+        if abs(h_t) < best_h:
+            best_h, best_i = abs(h_t), len(cands) - 1
+        if abs(f_t - seek) <= tol or abs(dp - s) < 1e-7:
+            break
+        if h_t < 0.0:
+            s, h_s = t, h_t
+            if side == -1:
+                h_d *= 0.5  # Illinois modification
+            side = -1
+        else:
+            dp, h_d = t, h_t
+            if side == 1:
+                h_s *= 0.5
+            side = 1
+
+    q, x, y, d = cands[best_i]
+    if target >= 0.0:
+        return q, x, y, d, evals, abs(_force_mag(y) - target) <= rtol * target + 2.0
+
+    # No-contact sample: step from onset back toward the shallow end, then re-evaluate.
+    shallow_end = lo if f_hi >= f_lo else hi
+    direction = 1.0 if shallow_end > q[k] else -1.0
+    val = float(np.clip(q[k] + direction * gap, min(lo, hi), max(lo, hi)))
+    f_nc = evaluate(val)
+    q, x, y, d = cands[-1]
+    return q, x, y, d, evals, f_nc <= 0.0
+
+
+def _eval_batch(
+    batch: np.ndarray | tuple[np.ndarray, np.ndarray, np.ndarray],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Evaluate a chunk of coordinate rows.
+
+    `batch` is either a coordinate array (plain mode) or (coords, targets, gaps) for
+    force-targeted mode, where targets are NaN (plain eval), >= 0 (target |F| in N),
+    or < 0 (no-contact sample).
+
+    Returns (X_pose, Y_targets, diag, Q_final, n_evals, hit).
+    """
+    if isinstance(batch, tuple):
+        coord_batch, targets, gaps = batch
+    else:
+        coord_batch = batch
+        targets = np.full(coord_batch.shape[0], np.nan)
+        gaps = np.zeros(coord_batch.shape[0])
+
     n = coord_batch.shape[0]
     X = np.empty((n, 6), dtype=np.float64)
     Y = np.empty((n, 9), dtype=np.float64)
     diag = np.empty((n, 2), dtype=np.float64)  # [max_pressure, num_contacting_tris]
+    Q = np.array(coord_batch, dtype=np.float64, copy=True)
+    n_evals = np.ones(n, dtype=np.int64)
+    hit = np.ones(n, dtype=bool)
 
     for row_idx in range(n):
-        q_row = coord_batch[row_idx]
-        for c_i, coord in enumerate(coords):
-            coord.setValue(state, float(q_row[c_i]), False)
+        q_row = np.asarray(coord_batch[row_idx], dtype=np.float64)
+        tgt = float(targets[row_idx])
+        if np.isnan(tgt) or "search_idx" not in _WORKER_STATE:
+            X[row_idx], Y[row_idx], diag[row_idx] = _eval_pose(q_row)
+            continue
+        q, x, y, d, ne, ok = _search_target_force(q_row, tgt, float(gaps[row_idx]))
+        Q[row_idx], X[row_idx], Y[row_idx], diag[row_idx] = q, x, y, d
+        n_evals[row_idx] = ne
+        hit[row_idx] = ok
 
-        model.realizeDynamics(state)
-
-        # Exact relative pose X_TC matching SmoothSurrogateArticularContactForce.cpp
-        X_TC = casting_frame.findTransformBetween(state, target_frame)
-        p = X_TC.p()
-        rot = X_TC.R()
-        eul = rot.convertRotationToBodyFixedXYZ()
-        X[row_idx, 0] = p.get(0)
-        X[row_idx, 1] = p.get(1)
-        X[row_idx, 2] = p.get(2)
-        X[row_idx, 3] = eul.get(0)
-        X[row_idx, 4] = eul.get(1)
-        X[row_idx, 5] = eul.get(2)
-
-        # Ground truth: the wrench computeForce() actually applies to the target
-        # body, about the target mesh-frame origin, expressed in the target mesh frame
-        # (exactly what SmoothSurrogateArticularContactForce applies to target_frame).
-        n_tris = float(contact.getCastingNumContactingTriangles(state))
-        F_T, M_T = target_applied_wrench(contact, state)
-
-        mean_p = float(contact.getCastingTotalMeanPressure(state))
-        smooth_max_p = float(contact.getCastingTotalSmoothMaxPressure(state))
-        area = float(contact.getCastingTotalContactArea(state))
-        max_p = float(contact.getCastingTotalMaxPressure(state))
-
-        Y[row_idx, 0:3] = F_T
-        Y[row_idx, 3:6] = M_T
-        Y[row_idx, 6] = mean_p
-        Y[row_idx, 7] = smooth_max_p
-        Y[row_idx, 8] = area
-        diag[row_idx, 0] = max_p
-        diag[row_idx, 1] = n_tris
-
-    return X, Y, diag
+    return X, Y, diag, Q, n_evals, hit
 
 
 def _smoke_check_conventions(coord_rows: np.ndarray) -> None:
@@ -314,6 +470,50 @@ def parse_args() -> argparse.Namespace:
         default=0.7,
         help="Fraction of samples drawn around --trajectory when both --trajectory and --bounds-json are given.",
     )
+    parser.add_argument(
+        "--target-force-coord",
+        default=None,
+        help=(
+            "Force-targeted sampling: coordinate searched (within its --bounds-json range) "
+            "so each pose hits a drawn target |F|, e.g. knee_ty_r. Omit for plain sampling."
+        ),
+    )
+    parser.add_argument(
+        "--target-force-max",
+        type=float,
+        default=10000.0,
+        help="Upper end of the target |F| distribution in N (default 10000).",
+    )
+    parser.add_argument(
+        "--target-force-gamma",
+        type=float,
+        default=1.5,
+        help="Targets are F_max * u**gamma, u ~ U(0,1); gamma > 1 puts more samples at low force (default 1.5).",
+    )
+    parser.add_argument(
+        "--no-contact-fraction",
+        type=float,
+        default=0.15,
+        help="Fraction of force-targeted poses placed just out of contact (default 0.15).",
+    )
+    parser.add_argument(
+        "--no-contact-gap",
+        type=float,
+        default=0.002,
+        help="Max separation past contact onset for no-contact poses, in coordinate units (default 0.002 m).",
+    )
+    parser.add_argument(
+        "--search-rtol",
+        type=float,
+        default=0.03,
+        help="Relative |F| tolerance for the force-targeted search (default 0.03).",
+    )
+    parser.add_argument(
+        "--search-max-iter",
+        type=int,
+        default=12,
+        help="Max root-finding iterations per pose after bracketing (default 12).",
+    )
     parser.add_argument("--workers", type=int, default=4, help="Number of parallel worker processes.")
     parser.add_argument("--seed", type=int, default=42, help="Random seed.")
     parser.add_argument("--output", required=True, type=Path, help="Output .npz dataset path.")
@@ -362,8 +562,42 @@ def main() -> None:
         high = np.array([bounds_map[c][1] for c in args.coords], dtype=np.float64)
         all_coords = np.clip(all_coords, low, high)
 
+    # Force-targeted sampling: draw a target |F| (or a no-contact flag) per pose; the
+    # search coordinate's sampled value is then replaced by the value that hits it.
+    search_cfg: dict[str, Any] | None = None
+    targets = np.full(len(all_coords), np.nan)
+    gaps = np.zeros(len(all_coords))
+    if args.target_force_coord is not None:
+        if args.bounds_json is None:
+            raise ValueError("--target-force-coord requires --bounds-json (its search range).")
+        if args.target_force_coord not in args.coords:
+            raise ValueError(f"--target-force-coord '{args.target_force_coord}' is not in --coords.")
+        bounds_map = json.loads(args.bounds_json.read_text(encoding="utf-8"))
+        k = args.coords.index(args.target_force_coord)
+        search_cfg = {
+            "idx": k,
+            "lo": float(bounds_map[args.target_force_coord][0]),
+            "hi": float(bounds_map[args.target_force_coord][1]),
+            "rtol": args.search_rtol,
+            "max_iter": args.search_max_iter,
+        }
+        n_all = len(all_coords)
+        no_contact = rng.uniform(size=n_all) < args.no_contact_fraction
+        targets = args.target_force_max * rng.uniform(size=n_all) ** args.target_force_gamma
+        targets[no_contact] = -1.0
+        gaps = rng.uniform(0.0, args.no_contact_gap, size=n_all)
+        print(
+            f"Force-targeted sampling on '{args.target_force_coord}' in "
+            f"[{search_cfg['lo']:g}, {search_cfg['hi']:g}]: targets = "
+            f"{args.target_force_max:g} N * u^{args.target_force_gamma:g}, "
+            f"{int(no_contact.sum())} no-contact poses.",
+            flush=True,
+        )
+
     n_workers = max(1, min(args.workers, len(all_coords)))
-    batches = np.array_split(all_coords, n_workers * 4 if n_workers > 1 else 1)
+    n_chunks = n_workers * 4 if n_workers > 1 else 1
+    idx_chunks = np.array_split(np.arange(len(all_coords)), n_chunks)
+    batches = [(all_coords[ix], targets[ix], gaps[ix]) for ix in idx_chunks]
 
     print(
         f"Sampling {len(all_coords)} poses for {args.contact_force} "
@@ -371,14 +605,15 @@ def main() -> None:
         flush=True,
     )
 
+    init_args = (str(args.model), args.contact_force, args.coords, search_cfg)
     if n_workers == 1:
-        _init_worker(str(args.model), args.contact_force, args.coords)
+        _init_worker(*init_args)
         _smoke_check_conventions(all_coords[: min(len(all_coords), 200)])
         results = [_eval_batch(b) for b in batches]
     else:
         # Fail-fast 1-pose smoke test in main process so Pool never hangs respawning workers
-        _init_worker(str(args.model), args.contact_force, args.coords)
-        _eval_batch(all_coords[:1])
+        _init_worker(*init_args)
+        _eval_batch((all_coords[:1], targets[:1], gaps[:1]))
         _smoke_check_conventions(all_coords[: min(len(all_coords), 200)])
         _WORKER_STATE.clear()
 
@@ -386,25 +621,44 @@ def main() -> None:
         with Pool(
             processes=n_workers,
             initializer=_init_worker,
-            initargs=(str(args.model), args.contact_force, args.coords),
+            initargs=init_args,
         ) as pool:
             total_batches = len(batches)
             report_every = max(1, total_batches // 8)
+            evals_so_far = 0
+            rows_so_far = 0
             for b_idx, res in enumerate(pool.imap(_eval_batch, batches), start=1):
                 results.append(res)
+                evals_so_far += int(res[4].sum())
+                rows_so_far += len(res[4])
                 if b_idx % report_every == 0 or b_idx == total_batches:
-                    print(f"  Completed batch {b_idx}/{total_batches}", flush=True)
+                    print(
+                        f"  Completed batch {b_idx}/{total_batches} "
+                        f"({evals_so_far / max(rows_so_far, 1):.1f} contact evals/pose)",
+                        flush=True,
+                    )
 
     X = np.vstack([r[0] for r in results])
     Y = np.vstack([r[1] for r in results])
     diag = np.vstack([r[2] for r in results])
+    final_coords = np.vstack([r[3] for r in results])
+    n_evals = np.concatenate([r[4] for r in results])
+    hit = np.concatenate([r[5] for r in results])
 
     contact_mask = diag[:, 1] > 0
     contact_frac = float(np.mean(contact_mask))
     print(
         f"Done. Contacting poses: {int(contact_mask.sum())}/{len(X)} "
-        f"({100.0 * contact_frac:.1f}%)."
+        f"({100.0 * contact_frac:.1f}%). Contact evals: {int(n_evals.sum())} "
+        f"({float(n_evals.mean()):.1f}/pose)."
     )
+    if search_cfg is not None:
+        tgt_mask = targets >= 0.0
+        nc_mask = targets < 0.0
+        print(
+            f"  Force targets hit within tolerance: {int(hit[tgt_mask].sum())}/{int(tgt_mask.sum())}; "
+            f"no-contact poses out of contact: {int(hit[nc_mask].sum())}/{int(nc_mask.sum())}."
+        )
     if np.any(contact_mask):
         f_mag = np.linalg.norm(Y[contact_mask, 0:3], axis=1)
         print(
@@ -415,13 +669,23 @@ def main() -> None:
             f"  Smooth max pressure:     median={np.median(Y[contact_mask, 7]) / 1e6:.2f} MPa, "
             f"max={np.max(Y[contact_mask, 7]) / 1e6:.2f} MPa"
         )
+    f_all = np.linalg.norm(Y[:, 0:3], axis=1)
+    edges = [0.0, 1.0, 500.0, 1000.0, 2000.0, 4000.0, 6000.0, 10000.0, 25000.0, 1e12]
+    counts, _ = np.histogram(f_all, edges)
+    print("  |F| histogram (all poses):")
+    for a, b, c in zip(edges[:-1], edges[1:], counts):
+        hi_label = f"{b:<7.0f}" if b < 1e11 else "max    "
+        print(f"    {a:>7.0f} - {hi_label} N: {int(c)}")
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(
         args.output,
         X=X,
         Y=Y,
-        coords=all_coords,
+        coords=final_coords,
+        target_force=targets,
+        target_hit=hit,
+        n_evals=n_evals,
         coord_names=np.array(args.coords),
         max_pressure=diag[:, 0],
         num_contacting_triangles=diag[:, 1],

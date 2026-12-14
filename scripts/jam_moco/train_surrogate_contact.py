@@ -268,6 +268,20 @@ def _train_torch(
     return layers
 
 
+def _print_metrics(Y_pred: np.ndarray, Y_true: np.ndarray) -> None:
+    """Per-channel RMSE, NRMSE (% of the channel's range in Y_true) and R^2."""
+    print(f"  {'Channel':<26s} {'RMSE':>12s} {'NRMSE (%)':>10s} {'R^2':>8s}")
+    for c_i, name in enumerate(CHANNEL_NAMES):
+        err = Y_pred[:, c_i] - Y_true[:, c_i]
+        rmse = float(np.sqrt(np.mean(err ** 2)))
+        span = float(np.ptp(Y_true[:, c_i])) + 1e-12
+        nrmse_pct = 100.0 * rmse / span
+        ss_res = float(np.sum(err ** 2))
+        ss_tot = float(np.sum((Y_true[:, c_i] - Y_true[:, c_i].mean()) ** 2)) + 1e-12
+        r2 = 1.0 - ss_res / ss_tot
+        print(f"  {name:<26s} {rmse:12.4g} {nrmse_pct:10.2f} {r2:8.4f}")
+
+
 def _verify_jacobian_smoothness(payload: dict[str, Any], X_probe: np.ndarray) -> float:
     """Check forward vs backward finite-difference Jacobian agreement."""
     h = 1e-6
@@ -324,6 +338,14 @@ def parse_args() -> argparse.Namespace:
         type=float,
         default=25000.0,
         help="Filter out unphysiological outlier poses with |F| > max-force (N).",
+    )
+    parser.add_argument(
+        "--report-force-band",
+        type=float,
+        nargs=2,
+        default=[0.0, 6000.0],
+        metavar=("LO", "HI"),
+        help="Also report held-out metrics for samples with LO <= |F| <= HI N (default 0 6000).",
     )
     parser.add_argument(
         "--backend",
@@ -411,16 +433,28 @@ def main() -> None:
     # Validation report
     Y_pred = eval_surrogate_json(payload, X_val)
     print("\nHeld-Out Validation Metrics:")
-    print(f"  {'Channel':<26s} {'RMSE':>12s} {'NRMSE (%)':>10s} {'R^2':>8s}")
-    for c_i, name in enumerate(CHANNEL_NAMES):
-        err = Y_pred[:, c_i] - Y_val[:, c_i]
-        rmse = float(np.sqrt(np.mean(err ** 2)))
-        span = float(np.ptp(Y_val[:, c_i])) + 1e-12
-        nrmse_pct = 100.0 * rmse / span
-        ss_res = float(np.sum(err ** 2))
-        ss_tot = float(np.sum((Y_val[:, c_i] - Y_val[:, c_i].mean()) ** 2)) + 1e-12
-        r2 = 1.0 - ss_res / ss_tot
-        print(f"  {name:<26s} {rmse:12.4g} {nrmse_pct:10.2f} {r2:8.4f}")
+    _print_metrics(Y_pred, Y_val)
+
+    band_lo, band_hi = args.report_force_band
+    f_val = np.linalg.norm(Y_val[:, 0:3], axis=1)
+    in_band = (f_val >= band_lo) & (f_val <= band_hi)
+    print(
+        f"\nHeld-Out Metrics for {band_lo:g} <= |F| <= {band_hi:g} N "
+        f"({int(in_band.sum())}/{len(f_val)} val samples):"
+    )
+    if int(in_band.sum()) >= 10:
+        _print_metrics(Y_pred[in_band], Y_val[in_band])
+        f_err = np.linalg.norm(Y_pred[in_band, 0:3] - Y_val[in_band, 0:3], axis=1)
+        contact_band = in_band & (f_val >= 500.0)
+        if int(contact_band.sum()) > 0:
+            rel = np.linalg.norm(Y_pred[contact_band, 0:3] - Y_val[contact_band, 0:3], axis=1) / f_val[contact_band]
+            print(
+                f"  |F error|: median={np.median(f_err):.1f} N, p95={np.percentile(f_err, 95):.1f} N; "
+                f"relative (|F| >= 500 N): median={100 * np.median(rel):.1f}%, "
+                f"p95={100 * np.percentile(rel, 95):.1f}%"
+            )
+    else:
+        print("  Too few samples in band to report.")
 
     max_rel_gap = _verify_jacobian_smoothness(payload, X_val)
     print(f"\nFinite-difference Jacobian smoothness check: max rel gap = {max_rel_gap:.3e}")
