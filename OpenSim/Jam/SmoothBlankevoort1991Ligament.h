@@ -19,9 +19,11 @@ class ScaleSet;
  * Compared with the piecewise Blankevoort (1991) formulation, enabling
  * `enable_smooth_transitions` removes:
  *   1. The C^2 curvature jump at strain = 0 and strain = 2 * transition_strain.
- *   2. The C^0 force discontinuity caused by gating viscous damping with
- *      (strain > 0) when strain_rate != 0.
- *   3. The C^1 kink from hard clamping total_force = max(0, f_spring + f_damp).
+ *   2. The C^0 force discontinuities caused by gating viscous damping with
+ *      (strain > 0) and (strain_rate > 0).
+ * As in opensim-jam, damping acts only while the ligament is taut and
+ * lengthening, so total_force = f_spring + f_damp is non-negative without
+ * any clamp.
  *
  * All per-evaluation quantities are stored in SimTK::State cache variables,
  * ensuring thread-safety under MocoCasADiSolver parallel node evaluation.
@@ -60,15 +62,21 @@ public:
 
     OpenSim_DECLARE_PROPERTY(enable_smooth_transitions, bool,
         "If true (default), uses C-infinity smooth blending for the elastic "
-        "curve, damping gate, and non-negative tension clamp for Moco.");
+        "curve and the damping gates (strain and strain rate) for Moco.");
 
     OpenSim_DECLARE_PROPERTY(strain_smoothing_width, double,
         "Characteristic strain width (unitless) for tanh/softplus transitions "
         "around strain = 0 and 2 * transition_strain. Default is 0.002.");
 
     OpenSim_DECLARE_PROPERTY(force_smoothing_width, double,
-        "Characteristic force width (N) for softplus non-negative clamping of "
-        "total tension. Default is 1.0 N.");
+        "DEPRECATED, unused. Formerly the softplus width (N) of a tension "
+        "clamp; the force law is now non-negative by construction. Kept so "
+        "existing model files still load.");
+
+    OpenSim_DECLARE_PROPERTY(strain_rate_smoothing_width, double,
+        "Characteristic strain-rate width (1/s) of the softplus that limits "
+        "damping to lengthening (strain_rate > 0), as in opensim-jam. "
+        "Default is 0.01 1/s.");
 
     //==========================================================================
     // OUTPUTS (all scalar doubles -> directly usable in MocoOutputGoal)

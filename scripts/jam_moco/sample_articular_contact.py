@@ -16,9 +16,10 @@ matching the exact input/output conventions of
 
   Outputs Y (N, 9):
       [Fx, Fy, Fz, Mx, My, Mz, mean_pressure, smooth_max_pressure, contact_area]
-      where (F, M) is the net contact wrench applied TO `target_frame` at
-      `target_frame`'s origin, expressed in `target_frame` (exact Newton's 3rd
-      law match to `SmoothSurrogateArticularContactForce::computeForce`).
+      where (F, M) is the net contact wrench that `computeForce()` actually applies
+      TO the target mesh body, about the target mesh-frame origin, expressed in
+      that frame (`calcTargetAppliedContactForce/Moment`), i.e. exactly what
+      `SmoothSurrogateArticularContactForce::computeForce` applies to `target_frame`.
 
 Example (inside opensim_jam_moco.sif on HPC):
   python3 scripts/jam_moco/sample_articular_contact.py \\
@@ -101,6 +102,48 @@ def _load_trajectory_anchors(
     return base + noise
 
 
+def _vec3(v) -> np.ndarray:
+    return np.array([v.get(0), v.get(1), v.get(2)], dtype=np.float64)
+
+
+def target_applied_wrench(contact, state) -> tuple[np.ndarray, np.ndarray]:
+    """(F_T, M_T): wrench applied by computeForce() to the target mesh body, about the
+    target mesh-frame origin, expressed in the target mesh frame. Requires >= Position."""
+    return (
+        _vec3(contact.calcTargetAppliedContactForce(state)),
+        _vec3(contact.calcTargetAppliedContactMoment(state)),
+    )
+
+
+def target_wrench_from_stats(contact, state, casting_frame, target_frame) -> tuple[np.ndarray, np.ndarray]:
+    """(F_T, M_T) rebuilt from the casting_total_contact_* outputs via Newton's 3rd law.
+    Only used as a convention cross-check against target_applied_wrench()."""
+    X_TC = casting_frame.findTransformBetween(state, target_frame)
+    rot = X_TC.R()
+    R_TC = np.array([[rot.get(r, c) for c in range(3)] for r in range(3)], dtype=np.float64)
+    p_TC = _vec3(X_TC.p())
+    F_C = _vec3(contact.getCastingTotalContactForce(state))
+    M_C = _vec3(contact.getCastingTotalContactMoment(state))
+    F_T = -(R_TC @ F_C)
+    M_T = -(R_TC @ M_C) + np.cross(p_TC, F_T)
+    return F_T, M_T
+
+
+def report_mesh_scale_factors(model) -> None:
+    """Print each Smith2018ContactMesh's scale_factors (all 1.0 on a scaled model is suspicious)."""
+    import opensim as osim
+
+    cg_set = model.getContactGeometrySet()
+    for i in range(cg_set.getSize()):
+        mesh = osim.Smith2018ContactMesh.safeDownCast(cg_set.get(i))
+        if mesh is None:
+            continue
+        sf = mesh.get_scale_factors()
+        vals = [float(sf.get(k)) for k in range(3)]
+        flag = "  <-- unscaled?" if all(abs(v - 1.0) < 1e-12 for v in vals) else ""
+        print(f"  mesh '{mesh.getName()}' scale_factors = {vals}{flag}", flush=True)
+
+
 def _init_worker(model_path: str, contact_force_path: str, coord_names: list[str]) -> None:
     import opensim as osim
 
@@ -180,25 +223,11 @@ def _eval_batch(coord_batch: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.nda
         X[row_idx, 4] = eul.get(1)
         X[row_idx, 5] = eul.get(2)
 
-        # Build 3x3 rotation matrix R_TC and translation p_TC in NumPy
-        R_TC = np.array(
-            [[rot.get(r, c) for c in range(3)] for r in range(3)], dtype=np.float64
-        )
-        p_TC = np.array([p.get(0), p.get(1), p.get(2)], dtype=np.float64)
-
-        # Use C++ aggregated casting wrench (expressed in casting_frame about casting origin)
-        # and transform via Newton's 3rd law to equal-and-opposite wrench on target_frame.
+        # Ground truth: the wrench computeForce() actually applies to the target
+        # body, about the target mesh-frame origin, expressed in the target mesh frame
+        # (exactly what SmoothSurrogateArticularContactForce applies to target_frame).
         n_tris = float(contact.getCastingNumContactingTriangles(state))
-        if n_tris > 0.0:
-            fc_v = contact.getCastingTotalContactForce(state)
-            mc_v = contact.getCastingTotalContactMoment(state)
-            F_C = np.array([fc_v.get(0), fc_v.get(1), fc_v.get(2)], dtype=np.float64)
-            M_C = np.array([mc_v.get(0), mc_v.get(1), mc_v.get(2)], dtype=np.float64)
-            F_T = -(R_TC @ F_C)
-            M_T = -(R_TC @ M_C) + np.cross(p_TC, F_T)
-        else:
-            F_T = np.zeros(3, dtype=np.float64)
-            M_T = np.zeros(3, dtype=np.float64)
+        F_T, M_T = target_applied_wrench(contact, state)
 
         mean_p = float(contact.getCastingTotalMeanPressure(state))
         smooth_max_p = float(contact.getCastingTotalSmoothMaxPressure(state))
@@ -214,6 +243,33 @@ def _eval_batch(coord_batch: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.nda
         diag[row_idx, 1] = n_tris
 
     return X, Y, diag
+
+
+def _smoke_check_conventions(coord_rows: np.ndarray) -> None:
+    """Print mesh scale factors and the worst mismatch between the applied wrench and the
+    wrench rebuilt from the contact-stat outputs (should be ~0 after the moment-sign fix)."""
+    model = _WORKER_STATE["model"]
+    state = _WORKER_STATE["state"]
+    contact = _WORKER_STATE["contact"]
+    coords = _WORKER_STATE["coords"]
+    report_mesh_scale_factors(model)
+    worst_f = 0.0
+    worst_m = 0.0
+    for q_row in coord_rows:
+        for c_i, coord in enumerate(coords):
+            coord.setValue(state, float(q_row[c_i]), False)
+        model.realizeDynamics(state)
+        F_a, M_a = target_applied_wrench(contact, state)
+        F_s, M_s = target_wrench_from_stats(
+            contact, state, _WORKER_STATE["casting_frame"], _WORKER_STATE["target_frame"]
+        )
+        worst_f = max(worst_f, float(np.linalg.norm(F_a - F_s)))
+        worst_m = max(worst_m, float(np.linalg.norm(M_a - M_s)))
+    print(
+        f"  Convention check over {len(coord_rows)} poses: max |F_applied - F_stats| = {worst_f:.3g} N, "
+        f"max |M_applied - M_stats| = {worst_m:.3g} N*m",
+        flush=True,
+    )
 
 
 def parse_args() -> argparse.Namespace:
@@ -317,11 +373,13 @@ def main() -> None:
 
     if n_workers == 1:
         _init_worker(str(args.model), args.contact_force, args.coords)
+        _smoke_check_conventions(all_coords[: min(len(all_coords), 200)])
         results = [_eval_batch(b) for b in batches]
     else:
         # Fail-fast 1-pose smoke test in main process so Pool never hangs respawning workers
         _init_worker(str(args.model), args.contact_force, args.coords)
         _eval_batch(all_coords[:1])
+        _smoke_check_conventions(all_coords[: min(len(all_coords), 200)])
         _WORKER_STATE.clear()
 
         results = []

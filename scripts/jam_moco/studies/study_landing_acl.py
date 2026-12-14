@@ -2,30 +2,33 @@
 """
 Whole-Body Moco Pilot Study 1: Minimizing ACL Ligament Force During Single-Leg Landing.
 
-Runs a paired A/B comparison (and optional weight sweep) on a scaled Lenhart/Smith
-6-DOF knee model with `SmoothBlankevoort1991Ligament` and
-`SmoothSurrogateArticularContactForce`:
+Unconfounded 3-stage design on a scaled Lenhart/Smith 6-DOF knee model with
+`SmoothBlankevoort1991Ligament` and `SmoothSurrogateArticularContactForce`:
 
-  1. Baseline (`w_acl = 0.0`):
-       Tracks the experimental single-leg landing kinematics (+ muscle effort)
-       to establish natural landing mechanics and baseline ACL force/strain.
-  2. Minimized (`w_acl > 0.0`, warm-started from Baseline):
-       Relaxes kinematics tracking so the body is free to adapt its landing
-       strategy (e.g., deeper knee/hip flexion, trunk lean, hamstring
-       co-activation) while penalizing ACL ligament tension via
-       `MocoOutputGoal` (exponent = 2) on `/forceset/<acl>|total_force`.
+  1. Tracking calibration (`--stage calibration`, w_acl = 0):
+       Tight kinematics (+ GRF contact) tracking. Used only as a warm start;
+       saves `calibration/landing_tracking_calibration.sto`.
+  2A. Predictive baseline (w_acl = 0) and
+  2B. Predictive ACL-minimized sweep (w_acl > 0) (`--stage predictive`):
+       Identical light tracking + contact tracking + mediolateral guard, warm-
+       started from Stage 1, differing ONLY in the ACL `MocoOutputGoal` weight.
+       Each run writes `predictive_w<w>/metrics.json`.
+  3. Summary (`--stage summarize`): every 2B run vs. 2A, plus a sweep table
+       (ACL load vs. effort / GRF) in `sweep_summary.json`.
+
+`--stage all` (default) runs 1 -> 2A/2B -> summary in one process. On Slurm,
+see scripts/jam_moco/submit_landing_sweep.sh (calibration once, array over
+weights, then summary).
 
 Example (inside opensim_jam_moco.sif on HPC):
   python3 scripts/jam_moco/studies/study_landing_acl.py \\
-      --model models/lenhart_landing_scaled.osim \\
+      --model data/scherpereel_ab05/lenhart2015_AB05_scaled.osim \\
+      --actuation torque --lock-upper-limb --ground-contact \\
+      --external-loads data/scherpereel_ab05/jump_1_external_loads.xml \\
       --surrogate tf_contact=surrogates/tfj_surrogate.json \\
-      --surrogate pf_contact=surrogates/pfj_surrogate.json \\
-      --states-ref data/landing_ik.sto \\
-      --acl-forces /forceset/ACLpl /forceset/ACLa \\
-      --acl-weight 1.0 \\
-      --t0 0.0 --t1 0.35 \\
-      --threads 16 \\
-      --output-dir results/landing_acl
+      --states-ref data/scherpereel_ab05/jump_1_ik.sto \\
+      --t0 23.78 --t1 24.175 --acl-weights 0 0.25 1 4 \\
+      --threads 16 --output-dir results/landing_acl
 """
 
 from __future__ import annotations
@@ -43,6 +46,7 @@ from moco_jam_utils import (
     convert_jam_model_to_smooth_moco,
     extract_scalar_outputs,
     get_foot_contact_force_paths,
+    objective_breakdown,
     summarize_ab_comparison,
 )
 
@@ -106,7 +110,7 @@ def _build_landing_study(
     ground_contact: bool = False,
     external_loads_xml: Path | None = None,
     contact_tracking_weight: float = 0.0,
-    enforce_bilateral_symmetry: bool = False,
+    mediolateral_guard: bool = False,
     warm_start_guess_path: Path | None = None,
 ):
     import opensim as osim
@@ -198,11 +202,13 @@ def _build_landing_study(
             elif ground_contact and cname == "pelvis_ty":
                 tracking.setWeightForState(f"{c_path}/value", 0.0)
                 tracking.setWeightForState(f"{c_path}/speed", 2.0)
-            elif enforce_bilateral_symmetry and cname == "pelvis_tx":
-                # Keep mediolateral COM centered between both feet so zero-residual dynamics
-                # prevent shifting weight onto the unmodeled left leg.
+            elif mediolateral_guard and cname == "pelvis_tz":
+                # Mediolateral guard: track the experimental mediolateral pelvis position
+                # (pelvis_tz; pelvis_tx is anterior-posterior) more tightly so the
+                # predictive solution cannot shift its weight sideways between the feet.
+                # This tracks the measured trajectory; it does not enforce symmetry.
                 tracking.setWeightForState(f"{c_path}/value", 40.0)
-            elif enforce_bilateral_symmetry and cname in (
+            elif mediolateral_guard and cname in (
                 "pelvis_list",
                 "pelvis_rot",
                 "lumbar_latbend",
@@ -243,16 +249,17 @@ def _build_landing_study(
     problem.addGoal(effort)
 
     # 3. ACL ligament force / strain minimization goal (MocoOutputGoal)
+    # MocoOutputGoal has no output scaling, so normalize through the weight:
+    #   w * (x / scale)^2 == (w / scale^2) * x^2   (exponent = 2),
+    # split evenly across bundles so acl_weight is O(1) for any bundle count.
     if acl_weight > 0.0:
-        per_bundle_weight = acl_weight / max(1, len(acl_force_paths))
+        scale_sq = acl_scale**2 if acl_scale > 0.0 else 1.0
+        per_bundle_weight = acl_weight / (max(1, len(acl_force_paths)) * scale_sq)
         for idx, force_path in enumerate(acl_force_paths):
             goal = osim.MocoOutputGoal(f"acl_{idx}_{acl_metric}", per_bundle_weight)
             goal.setOutputPath(f"{force_path}|{acl_metric}")
             goal.setExponent(2)
             goal.setDivideByDuration(True)
-            # Normalize output scale so weight is O(1) (e.g., 1000 N for force)
-            if acl_scale > 0.0 and hasattr(goal, "setScaleFactor"):
-                goal.setScaleFactor(1.0 / acl_scale)
             problem.addGoal(goal)
 
     solver = configure_moco_casadi_solver(
@@ -404,9 +411,24 @@ LENHART_ACL_FORCES = [
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Jump landing Moco study: Baseline vs. ACL force minimization (torque or muscle driven)."
+        description=(
+            "Jump landing Moco study (torque or muscle driven), 3-stage design: "
+            "(1) tracking calibration, (2A) predictive baseline w_acl=0, "
+            "(2B) predictive ACL-minimized sweep, each 2B run compared against 2A."
+        )
     )
-    parser.add_argument("--model", required=True, type=Path, help="Reference JAM .osim model.")
+    parser.add_argument(
+        "--stage",
+        choices=["all", "calibration", "predictive", "summarize"],
+        default="all",
+        help=(
+            "'calibration': solve Stage 1 only. 'predictive': solve Stage 2 for each "
+            "--acl-weights value, warm-started from --calibration-solution. 'summarize': "
+            "compare every predictive_w*/metrics.json in --output-dir against w=0. "
+            "'all' (default): run the three in sequence."
+        ),
+    )
+    parser.add_argument("--model", type=Path, help="Reference JAM .osim model (not needed for --stage summarize).")
     parser.add_argument(
         "--actuation",
         choices=["torque", "muscle"],
@@ -430,7 +452,10 @@ def parse_args() -> argparse.Namespace:
         "--external-loads",
         type=Path,
         default=None,
-        help="OpenSim ExternalLoads XML file (applied directly unless --ground-contact is set, in which case it is used by MocoContactTrackingGoal).",
+        help=(
+            "OpenSim ExternalLoads XML file (applied directly unless --ground-contact is set, in which "
+            "case it is used by MocoContactTrackingGoal and for the experimental GRF comparison)."
+        ),
     )
     parser.add_argument(
         "--ground-contact",
@@ -447,13 +472,13 @@ def parse_args() -> argparse.Namespace:
         "--contact-tracking-weight",
         type=float,
         default=5e-3,
-        help="Baseline MocoContactTrackingGoal weight when --ground-contact is enabled (default: 5e-3).",
+        help="Stage 1 MocoContactTrackingGoal weight when --ground-contact is enabled (default: 5e-3).",
     )
     parser.add_argument(
         "--minimized-contact-scale",
         type=float,
         default=0.05,
-        help="Multiplier on contact-tracking-weight in Stage 2 predictive ACL solve (default: 0.05).",
+        help="Multiplier on contact-tracking-weight in every Stage 2 (predictive) solve (default: 0.05).",
     )
     parser.add_argument(
         "--passive-bounds-json",
@@ -468,9 +493,9 @@ def parse_args() -> argparse.Namespace:
         default=[],
         help="Contact force surrogate mapping 'force_name=path/to/surrogate.json' (repeatable).",
     )
-    parser.add_argument("--states-ref", required=True, type=Path, help="Experimental landing kinematics .sto/.mot.")
-    parser.add_argument("--t0", type=float, required=True, help="Landing start time (s).")
-    parser.add_argument("--t1", type=float, required=True, help="Landing end time (s).")
+    parser.add_argument("--states-ref", type=Path, help="Experimental landing kinematics .sto/.mot.")
+    parser.add_argument("--t0", type=float, help="Landing start time (s).")
+    parser.add_argument("--t1", type=float, help="Landing end time (s).")
     parser.add_argument(
         "--acl-forces",
         nargs="+",
@@ -487,20 +512,26 @@ def parse_args() -> argparse.Namespace:
         "--acl-scale",
         type=float,
         default=1000.0,
-        help="Characteristic scale for ACL metric (e.g., 1000 N for total_force, 0.05 for strain).",
+        help=(
+            "Characteristic scale for the ACL metric (e.g., 1000 N for total_force, 0.05 for strain); "
+            "each bundle's goal weight is acl_weight / (n_bundles * acl_scale^2)."
+        ),
     )
     parser.add_argument(
+        "--acl-weights",
         "--acl-weight",
+        dest="acl_weights",
         type=float,
-        default=1.0,
-        help="Weight on the ACL minimization goal for the Minimized condition (if 0, runs baseline only).",
+        nargs="+",
+        default=[0.0, 0.25, 1.0, 4.0],
+        help="ACL goal weight(s) for the predictive stage; 0 is the Stage 2A predictive baseline (default: 0 0.25 1 4).",
     )
-    parser.add_argument("--tracking-weight", type=float, default=25.0, help="Baseline kinematics tracking weight.")
+    parser.add_argument("--tracking-weight", type=float, default=25.0, help="Stage 1 kinematics tracking weight.")
     parser.add_argument(
         "--minimized-tracking-scale",
         type=float,
         default=None,
-        help="Multiplier on tracking-weight in Stage 2 (default: 0.05 with --ground-contact, 0.15 otherwise).",
+        help="Multiplier on tracking-weight in every Stage 2 solve (default: 0.05 with --ground-contact, 0.15 otherwise).",
     )
     parser.add_argument("--effort-weight", type=float, default=0.1, help="Control effort goal weight.")
     parser.add_argument(
@@ -520,30 +551,100 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--threads", type=int, default=8, help="Parallel threads for MocoCasADiSolver.")
     parser.add_argument("--max-iterations", type=int, default=2000, help="IPOPT max iterations.")
     parser.add_argument(
+        "--calibration-solution",
         "--baseline-guess",
+        dest="calibration_solution",
         type=Path,
         default=None,
-        help="Optional pre-solved baseline .sto to skip Stage 1 during Slurm Pareto sweeps.",
+        help=(
+            "Existing Stage 1 calibration .sto. Required for --stage predictive; with --stage all it "
+            "skips Stage 1 when the file exists. Default: <output-dir>/calibration/"
+            f"{CALIBRATION_STO_NAME}."
+        ),
     )
     parser.add_argument("--output-dir", required=True, type=Path, help="Output directory for solutions & reports.")
-    return parser.parse_args()
+    args = parser.parse_args()
+
+    if args.stage != "summarize":
+        missing = [
+            name
+            for name, val in (("--model", args.model), ("--states-ref", args.states_ref), ("--t0", args.t0), ("--t1", args.t1))
+            if val is None
+        ]
+        if missing:
+            parser.error(f"--stage {args.stage} requires {', '.join(missing)}")
+    return args
 
 
-def main() -> None:
+CALIBRATION_STO_NAME = "landing_tracking_calibration.sto"
+
+
+def _weight_tag(w: float) -> str:
+    return f"w{w:g}"
+
+
+def _experimental_grf_peaks(external_loads_xml: Path, t0: float, t1: float) -> dict[str, float]:
+    """Peak measured vertical GRF per side within [t0, t1] from the ExternalLoads data file."""
     import opensim as osim
 
-    args = parse_args()
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-    surrogate_map = _parse_surrogates(args.surrogate)
-    passive_bounds = _load_passive_bounds(args.passive_bounds_json)
-    min_track_scale = (
-        args.minimized_tracking_scale
-        if args.minimized_tracking_scale is not None
-        else (0.05 if args.ground_contact else 0.15)
-    )
+    root = ET.parse(str(external_loads_xml)).getroot()
+    datafile_el = root.find(".//datafile")
+    if datafile_el is None or not (datafile_el.text or "").strip():
+        return {}
+    data_path = Path(datafile_el.text.strip())
+    if not data_path.is_absolute():
+        data_path = external_loads_xml.resolve().parent / data_path
+    if not data_path.exists():
+        return {}
+    table = osim.TimeSeriesTable(str(data_path))
+    times = np.array(list(table.getIndependentColumn()), dtype=np.float64)
+    in_window = (times >= t0 - 1e-9) & (times <= t1 + 1e-9)
+    peaks: dict[str, float] = {}
+    for ef in root.iter("ExternalForce"):
+        body_el = ef.find("applied_to_body")
+        fid_el = ef.find("force_identifier")
+        if body_el is None or fid_el is None:
+            continue
+        side = {"calcn_r": "Right", "calcn_l": "Left"}.get((body_el.text or "").strip())
+        col = f"{(fid_el.text or '').strip()}y"
+        if side is None or not table.hasColumn(col):
+            continue
+        view = table.getDependentColumn(col)
+        vals = np.array([float(view[i]) for i in range(view.size())], dtype=np.float64)
+        if np.any(in_window):
+            key = f"Experimental peak {side} vertical GRF (N)"
+            peaks[key] = max(peaks.get(key, 0.0), float(np.max(np.abs(vals[in_window]))))
+    return peaks
 
-    smooth_model_path = args.output_dir / f"landing_{args.actuation}_smooth_moco.osim"
-    model = convert_jam_model_to_smooth_moco(
+
+def _solution_metrics(args, model, solution) -> dict[str, float]:
+    """ACL / kinematic / GRF metrics, experimental GRF comparison, and objective terms."""
+    metrics = _collect_acl_metrics(model, solution, args.acl_forces, args.knee_flex_coord)
+    if args.external_loads is not None and args.external_loads.exists():
+        exp = _experimental_grf_peaks(args.external_loads, args.t0, args.t1)
+        metrics.update(exp)
+        for side in ("Right", "Left"):
+            sim_key = f"Peak {side} vertical GRF (N)"
+            exp_key = f"Experimental peak {side} vertical GRF (N)"
+            if sim_key in metrics and exp.get(exp_key, 0.0) > 0.0:
+                metrics[f"{side} vertical GRF peak ratio (sim/exp)"] = metrics[sim_key] / exp[exp_key]
+    for name, val in objective_breakdown(solution).items():
+        metrics[f"Objective term: {name}"] = val
+    return metrics
+
+
+def _write_metrics(path: Path, stage: str, acl_weight: float | None, metrics: dict[str, float]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"stage": stage, "acl_weight": acl_weight, "metrics": metrics}
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    print(f"Saved metrics to {path}", flush=True)
+    for key, val in metrics.items():
+        if key.startswith("Objective term") or "GRF" in key or key.startswith("Combined"):
+            print(f"  {key:<52s} {val:12.4g}", flush=True)
+
+
+def _make_model(args, stage_dir: Path, surrogate_map, *, suffix: str):
+    return convert_jam_model_to_smooth_moco(
         base_model_path=args.model,
         surrogate_map=surrogate_map,
         actuation_mode=args.actuation,
@@ -552,62 +653,19 @@ def main() -> None:
         external_loads_xml=args.external_loads,
         ground_contact=args.ground_contact,
         ground_y=args.ground_y,
-        output_model_path=smooth_model_path,
+        output_model_path=stage_dir / f"landing_{args.actuation}_smooth_moco_{suffix}.osim",
     )
 
-    # --- Stage 1: Baseline (w_acl = 0.0) ---
-    baseline_sto = args.output_dir / "landing_baseline_solution.sto"
-    if args.baseline_guess is not None and args.baseline_guess.exists():
-        print(f"Using existing baseline trajectory: {args.baseline_guess}")
-        baseline_sol = osim.MocoTrajectory(str(args.baseline_guess))
-        baseline_sto = args.baseline_guess
-    else:
-        print("\n=== Stage 1: Solving Baseline Landing (w_acl = 0.0) ===", flush=True)
-        base_study = _build_landing_study(
-            model=model,
-            states_ref_path=args.states_ref,
-            t0=args.t0,
-            t1=args.t1,
-            tracking_weight=args.tracking_weight,
-            effort_weight=args.effort_weight,
-            acl_force_paths=args.acl_forces,
-            acl_weight=0.0,
-            acl_metric=args.acl_metric,
-            acl_scale=args.acl_scale,
-            study_name="landing_acl_baseline",
-            num_mesh_intervals=args.mesh_intervals,
-            threads=args.threads,
-            max_iterations=args.max_iterations,
-            dynamics_mode=args.dynamics_mode,
-            accel_weight=args.accel_weight,
-            passive_bounds=passive_bounds,
-            ground_contact=args.ground_contact,
-            external_loads_xml=args.external_loads,
-            contact_tracking_weight=args.contact_tracking_weight,
-            enforce_bilateral_symmetry=False,
-        )
-        baseline_sol = base_study.solve()
-        baseline_sol.write(str(baseline_sto))
-        print(f"Saved baseline solution to {baseline_sto}", flush=True)
 
-    if args.acl_weight <= 0.0:
-        print("acl_weight <= 0: finished baseline-only run.")
-        return
-
-    # --- Stage 2: ACL-Minimized (warm-started from Baseline) ---
-    print(f"\n=== Stage 2: Solving Predictive ACL-Minimized Landing (w_acl = {args.acl_weight}) ===", flush=True)
-    min_study = _build_landing_study(
-        model=model,
+def _common_study_kwargs(args, passive_bounds) -> dict:
+    return dict(
         states_ref_path=args.states_ref,
         t0=args.t0,
         t1=args.t1,
-        tracking_weight=args.tracking_weight * min_track_scale,
         effort_weight=args.effort_weight,
         acl_force_paths=args.acl_forces,
-        acl_weight=args.acl_weight,
         acl_metric=args.acl_metric,
         acl_scale=args.acl_scale,
-        study_name=f"landing_acl_min_w{args.acl_weight:g}",
         num_mesh_intervals=args.mesh_intervals,
         threads=args.threads,
         max_iterations=args.max_iterations,
@@ -616,24 +674,141 @@ def main() -> None:
         passive_bounds=passive_bounds,
         ground_contact=args.ground_contact,
         external_loads_xml=args.external_loads,
-        contact_tracking_weight=args.contact_tracking_weight * args.minimized_contact_scale,
-        enforce_bilateral_symmetry=args.ground_contact,
-        warm_start_guess_path=baseline_sto,
     )
-    min_sol = min_study.solve()
-    min_sto = args.output_dir / f"landing_acl_min_w{args.acl_weight:g}_solution.sto"
-    min_sol.write(str(min_sto))
-    print(f"Saved ACL-minimized solution to {min_sto}")
 
-    # --- A/B Comparison Summary ---
-    base_metrics = _collect_acl_metrics(model, baseline_sol, args.acl_forces, args.knee_flex_coord)
-    min_metrics = _collect_acl_metrics(model, min_sol, args.acl_forces, args.knee_flex_coord)
-    summarize_ab_comparison(
-        base_metrics,
-        min_metrics,
-        title=f"Single-Leg Landing A/B Comparison (w_acl = {args.acl_weight:g})",
-        save_json=args.output_dir / f"ab_comparison_w{args.acl_weight:g}.json",
+
+def run_calibration(args, surrogate_map, passive_bounds) -> Path:
+    """Stage 1: tight kinematics + GRF tracking, w_acl = 0. Warm start only."""
+    stage_dir = args.output_dir / "calibration"
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    model = _make_model(args, stage_dir, surrogate_map, suffix="calibration")
+
+    print("\n=== Stage 1: Tracking calibration (w_acl = 0) ===", flush=True)
+    study = _build_landing_study(
+        model=model,
+        tracking_weight=args.tracking_weight,
+        acl_weight=0.0,
+        study_name="landing_tracking_calibration",
+        contact_tracking_weight=args.contact_tracking_weight,
+        mediolateral_guard=False,
+        **_common_study_kwargs(args, passive_bounds),
     )
+    solution = study.solve()
+    sto = stage_dir / CALIBRATION_STO_NAME
+    solution.write(str(sto))
+    print(f"Saved calibration solution to {sto}", flush=True)
+    _write_metrics(stage_dir / "metrics.json", "calibration", 0.0, _solution_metrics(args, model, solution))
+    return sto
+
+
+def run_predictive(args, surrogate_map, passive_bounds, acl_weight: float, calibration_sto: Path) -> None:
+    """Stage 2A (acl_weight = 0) or 2B (> 0): identical light predictive weights + guard."""
+    min_track_scale = (
+        args.minimized_tracking_scale
+        if args.minimized_tracking_scale is not None
+        else (0.05 if args.ground_contact else 0.15)
+    )
+    tag = _weight_tag(acl_weight)
+    stage_dir = args.output_dir / f"predictive_{tag}"
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    model = _make_model(args, stage_dir, surrogate_map, suffix=f"predictive_{tag}")
+
+    label = "2A predictive baseline" if acl_weight <= 0.0 else "2B predictive ACL-minimized"
+    print(f"\n=== Stage {label} (w_acl = {acl_weight:g}) ===", flush=True)
+    study = _build_landing_study(
+        model=model,
+        tracking_weight=args.tracking_weight * min_track_scale,
+        acl_weight=acl_weight,
+        study_name=f"landing_predictive_{tag}",
+        contact_tracking_weight=args.contact_tracking_weight * args.minimized_contact_scale,
+        mediolateral_guard=args.ground_contact,
+        warm_start_guess_path=calibration_sto,
+        **_common_study_kwargs(args, passive_bounds),
+    )
+    solution = study.solve()
+    sto = stage_dir / f"landing_predictive_{tag}_solution.sto"
+    solution.write(str(sto))
+    print(f"Saved predictive solution to {sto}", flush=True)
+    _write_metrics(stage_dir / "metrics.json", "predictive", acl_weight, _solution_metrics(args, model, solution))
+
+
+def summarize_sweep(output_dir: Path) -> None:
+    """Compare every predictive_w*/metrics.json against the w_acl = 0 predictive baseline."""
+    runs: dict[float, dict[str, float]] = {}
+    for metrics_path in sorted(output_dir.glob("predictive_w*/metrics.json")):
+        payload = json.loads(metrics_path.read_text(encoding="utf-8"))
+        runs[float(payload["acl_weight"])] = payload["metrics"]
+    if not runs:
+        print(f"No predictive_w*/metrics.json found under {output_dir}; nothing to summarize.")
+        return
+
+    calib_path = output_dir / "calibration" / "metrics.json"
+    calib = json.loads(calib_path.read_text(encoding="utf-8"))["metrics"] if calib_path.exists() else {}
+
+    pareto_keys = [
+        "Combined ACL peak force (N)",
+        "Combined ACL mean force (N)",
+        "Objective term: control_effort",
+        "Peak Right vertical GRF (N)",
+        "Peak Left vertical GRF (N)",
+        "Peak knee_flex_r (deg)",
+    ]
+    sweep = {
+        "calibration": {k: calib.get(k) for k in pareto_keys} if calib else None,
+        "runs": [
+            {"acl_weight": w, **{k: runs[w].get(k) for k in pareto_keys}} for w in sorted(runs)
+        ],
+    }
+    sweep_path = output_dir / "sweep_summary.json"
+    sweep_path.write_text(json.dumps(sweep, indent=2), encoding="utf-8")
+    print(f"Saved sweep summary (ACL load vs effort/GRF) to {sweep_path}")
+
+    if 0.0 not in runs:
+        print("No w_acl = 0 predictive baseline (Stage 2A) found; skipping A/B comparisons.")
+        return
+    for w in sorted(runs):
+        if w <= 0.0:
+            continue
+        summarize_ab_comparison(
+            runs[0.0],
+            runs[w],
+            title=f"Predictive landing: w_acl = {w:g} vs. predictive baseline w_acl = 0",
+            save_json=output_dir / f"ab_comparison_{_weight_tag(w)}_vs_w0.json",
+        )
+
+
+def main() -> None:
+    args = parse_args()
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.stage == "summarize":
+        summarize_sweep(args.output_dir)
+        return
+
+    surrogate_map = _parse_surrogates(args.surrogate)
+    passive_bounds = _load_passive_bounds(args.passive_bounds_json)
+    calibration_sto = args.calibration_solution or (args.output_dir / "calibration" / CALIBRATION_STO_NAME)
+
+    if args.stage == "calibration":
+        run_calibration(args, surrogate_map, passive_bounds)
+        return
+
+    if args.stage == "all" and not calibration_sto.exists():
+        calibration_sto = run_calibration(args, surrogate_map, passive_bounds)
+    elif args.stage == "all":
+        print(f"Using existing calibration solution: {calibration_sto}", flush=True)
+
+    if not calibration_sto.exists():
+        raise FileNotFoundError(
+            f"Calibration solution not found: {calibration_sto}. Run --stage calibration first "
+            "or pass --calibration-solution."
+        )
+
+    for w in args.acl_weights:
+        run_predictive(args, surrogate_map, passive_bounds, w, calibration_sto)
+
+    if args.stage == "all":
+        summarize_sweep(args.output_dir)
 
 
 if __name__ == "__main__":

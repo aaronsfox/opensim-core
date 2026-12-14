@@ -4,6 +4,7 @@
 #include <OpenSim/Simulation/Model/Model.h>
 #include <array>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <ostream>
 #include <sstream>
@@ -82,13 +83,39 @@ void SmoothSurrogateArticularContactForce::extendFinalizeFromProperties() {
         InvalidPropertyValue, getProperty_pressure_smoothing_width().getName(),
         "pressure_smoothing_width must be strictly positive.");
 
-    const std::string& path = get_surrogate_file();
-    if (!path.empty()) {
-        loadSurrogateFromFile(path);
-    } else {
+    // Weights are loaded in extendConnectToModel(), where the model file's
+    // directory is known and relative surrogate_file paths can be resolved.
+    _isLoaded = false;
+    _layers.clear();
+}
+
+void SmoothSurrogateArticularContactForce::extendConnectToModel(Model& model) {
+    Super::extendConnectToModel(model);
+    if (get_surrogate_file().empty()) {
         _isLoaded = false;
         _layers.clear();
+        return;
     }
+    loadSurrogateFromFile(resolveSurrogatePath(model));
+}
+
+std::string SmoothSurrogateArticularContactForce::resolveSurrogatePath(
+    const Model& model) const {
+    namespace fs = std::filesystem;
+    const fs::path file(get_surrogate_file());
+    if (file.is_absolute()) {
+        return file.string();
+    }
+    // Relative paths: model file directory first (like mesh geometry), then
+    // the current working directory.
+    const std::string& modelFile = model.getInputFileName();
+    if (!modelFile.empty() && modelFile != "Unassigned") {
+        const fs::path candidate = fs::path(modelFile).parent_path() / file;
+        if (fs::exists(candidate)) {
+            return candidate.string();
+        }
+    }
+    return file.string();
 }
 
 void SmoothSurrogateArticularContactForce::loadSurrogateFromFile(
@@ -150,6 +177,26 @@ void SmoothSurrogateArticularContactForce::loadSurrogateFromFile(
             "Bias vector size mismatch in layer " + std::to_string(l));
 
         _layers.push_back(std::move(layer));
+    }
+
+    // Layer chaining: 6 inputs -> ... -> 9 outputs, each layer consuming the
+    // previous layer's outputs. Otherwise the forward pass would read stale
+    // buffer entries.
+    OPENSIM_THROW_IF_FRMOBJ(_layers.empty(), Exception,
+        "Surrogate JSON must define at least one layer.");
+    OPENSIM_THROW_IF_FRMOBJ(_layers.front().in_dim != kNumInputs, Exception,
+        "First surrogate layer must have " + std::to_string(kNumInputs) +
+            " inputs, got " + std::to_string(_layers.front().in_dim) + ".");
+    OPENSIM_THROW_IF_FRMOBJ(_layers.back().out_dim != kNumOutputs, Exception,
+        "Last surrogate layer must have " + std::to_string(kNumOutputs) +
+            " outputs, got " + std::to_string(_layers.back().out_dim) + ".");
+    for (size_t l = 1; l < _layers.size(); ++l) {
+        OPENSIM_THROW_IF_FRMOBJ(
+            _layers[l].in_dim != _layers[l - 1].out_dim, Exception,
+            "Surrogate layer " + std::to_string(l) + " has in_dim " +
+                std::to_string(_layers[l].in_dim) +
+                " but the previous layer outputs " +
+                std::to_string(_layers[l - 1].out_dim) + ".");
     }
     _isLoaded = true;
 }
@@ -271,10 +318,14 @@ SimTK::SpatialVec SmoothSurrogateArticularContactForce::getCachedDampedWrench(
                 V_GC[1] - (V_GT[1] + SimTK::cross(V_GT[0], X_GC.p() - X_GT.p()));
             const SimTK::Vec3 v_T = X_GT.R().transpose() * v_rel_G;
 
+            // F_T acts on the target and points away from the casting body,
+            // so vProj > 0 means the casting body is approaching the target
+            // (penetration rate > 0). Hunt-Crossley-style: force grows while
+            // approaching and shrinks while separating.
             constexpr double eps = 1.0;
             const double fNorm = std::sqrt(F_T.normSqr() + eps * eps);
             const double vProj = SimTK::dot(v_T, F_T) / fNorm;
-            const double dampFactor = smoothPositive(1.0 - c * vProj, 0.05);
+            const double dampFactor = smoothPositive(1.0 + c * vProj, 0.05);
 
             F_T *= dampFactor;
             M_T *= dampFactor;

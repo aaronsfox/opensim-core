@@ -4,7 +4,8 @@ Verification & surrogate-export prototype for OpenSim-JAM-Moco smooth forces.
 1. Verifies SmoothBlankevoort1991Ligament against piecewise Blankevoort (1991):
    - Asymptotic agreement in slack, toe, and linear regimes
    - C^0, C^1, and C^2 continuity across strain = 0 and strain = 2 * e_t
-   - Elimination of the zero-strain damping discontinuity and tension-clamp kink
+   - Damping only while taut and lengthening (as in opensim-jam), with the
+     piecewise strain-rate kink at strain_rate = 0 replaced by a smooth gate
 2. Demonstrates training a compact C-infinity tanh-MLP surrogate on synthetic
    6-DOF articular contact data (mirroring Smith2018ArticularContactForce) and
    exporting weights in the exact flat JSON schema consumed by
@@ -56,9 +57,15 @@ def blankevoort_spring_smooth(strain: np.ndarray, k: float, et: float, w: float)
 def blankevoort_total_piecewise(
     strain: np.ndarray, strain_rate: np.ndarray, k: float, et: float, c: float
 ) -> np.ndarray:
-    f_s = blankevoort_spring_piecewise(strain, k, et)
-    f_d = np.where(strain > 0.0, c * strain_rate, 0.0)
-    return np.maximum(0.0, f_s + f_d)
+    """opensim-jam Blankevoort1991Ligament: damping only if strain > 0 and strain_rate > 0,
+    phased in by a quintic step over 0 <= strain <= 0.01."""
+    e = np.asarray(strain, dtype=float)
+    r = np.asarray(strain_rate, dtype=float)
+    f_s = blankevoort_spring_piecewise(e, k, et)
+    x = np.clip(e / 0.01, 0.0, 1.0)
+    step = x**3 * (10.0 - 15.0 * x + 6.0 * x**2)
+    f_d = np.where((e > 0.0) & (r > 0.0), c * r * step, 0.0)
+    return f_s + f_d
 
 
 def blankevoort_total_smooth(
@@ -68,18 +75,18 @@ def blankevoort_total_smooth(
     et: float,
     c: float,
     w_strain: float = 0.002,
-    w_force: float = 1.0,
+    w_rate: float = 0.01,
 ) -> np.ndarray:
+    """Mirror of SmoothBlankevoort1991Ligament::calcTotalForceFromStrainAndRate."""
     f_s = blankevoort_spring_smooth(strain, k, et, w_strain)
-    gate = smooth_step(strain, w_strain)
-    f_d = gate * c * strain_rate
-    return gate * smooth_positive(f_s + f_d, w_force)
+    f_d = c * smooth_step(strain, w_strain) * smooth_positive(strain_rate, w_rate)
+    return f_s + f_d
 
 
 def verify_ligament_smoothness() -> None:
     print("=== 1. SmoothBlankevoort1991Ligament Verification ===")
     k, et, c = 5000.0, 0.03, 50.0
-    w_strain, w_force = 0.002, 1.0
+    w_strain, w_rate = 0.002, 0.01
 
     test_strains = np.array([-0.05, 0.03, 0.08, 0.12])
     f_pw = blankevoort_spring_piecewise(test_strains, k, et)
@@ -88,17 +95,29 @@ def verify_ligament_smoothness() -> None:
     print(f"  Max diff in linear regime (e>=8%): {max_err_linear:.4e} N")
     assert max_err_linear < 1e-2
 
-    eps, edot = 1e-6, 2.0
-    pw_jump = abs(
-        blankevoort_total_piecewise(np.array([+eps]), np.array([edot]), k, et, c)[0]
-        - blankevoort_total_piecewise(np.array([-eps]), np.array([edot]), k, et, c)[0]
-    )
-    sm_jump = abs(
-        blankevoort_total_smooth(np.array([+eps]), np.array([edot]), k, et, c, w_strain, w_force)[0]
-        - blankevoort_total_smooth(np.array([-eps]), np.array([edot]), k, et, c, w_strain, w_force)[0]
-    )
-    print(f"  Jump across strain=0 at edot={edot}/s: piecewise={pw_jump:.2f} N, smooth={sm_jump:.2e} N")
-    assert pw_jump > 50.0 and sm_jump < 0.1
+    e_taut = np.array([0.08])
+    f_spring = blankevoort_spring_smooth(e_taut, k, et, w_strain)[0]
+    f_short = blankevoort_total_smooth(e_taut, np.array([-2.0]), k, et, c, w_strain, w_rate)[0]
+    f_long = blankevoort_total_smooth(e_taut, np.array([2.0]), k, et, c, w_strain, w_rate)[0]
+    print(f"  Taut, shortening: {f_short:.2f} N (spring {f_spring:.2f} N); lengthening: {f_long:.2f} N")
+    assert abs(f_short - f_spring) < 1e-6 and abs(f_long - (f_spring + 2.0 * c)) < 0.5
+
+    # Strain-rate slope continuity across strain_rate = 0 (piecewise has a kink of size c)
+    h = 1e-5
+
+    def slope_gap(fn) -> float:
+        f0 = fn(e_taut, np.array([0.0]))[0]
+        fp = fn(e_taut, np.array([h]))[0]
+        fm = fn(e_taut, np.array([-h]))[0]
+        return abs((fp - f0) / h - (f0 - fm) / h)
+
+    pw_gap = slope_gap(lambda e, r: blankevoort_total_piecewise(e, r, k, et, c))
+    sm_gap = slope_gap(lambda e, r: blankevoort_total_smooth(e, r, k, et, c, w_strain, w_rate))
+    print(f"  d(force)/d(strain_rate) gap at rate=0: piecewise={pw_gap:.2f}, smooth={sm_gap:.3f}")
+    assert pw_gap > 0.9 * c and sm_gap < 0.05 * c
+
+    slack = blankevoort_total_smooth(np.array([-0.05]), np.array([5.0]), k, et, c, w_strain, w_rate)[0]
+    assert 0.0 <= slack < 1e-3
     print("  [PASS] SmoothBlankevoort1991Ligament verified.\n")
 
 

@@ -1062,6 +1062,36 @@ def _run_scale_tool(
     if not ok:
         raise RuntimeError(f"OpenSim ScaleTool failed for {scale_setup_xml}")
     print(f"Scaled model saved to {scaled_model_path}")
+    _check_contact_mesh_scaling(scaled_model_path)
+
+
+def _check_contact_mesh_scaling(scaled_model_path: Path) -> None:
+    """Warn if any Smith2018ContactMesh kept scale_factors = 1 after scaling.
+
+    Cartilage meshes are scaled through their `scale_frame` socket at ScaleTool time;
+    unscaled meshes would make the contact model (and any surrogate trained on it)
+    use the generic cartilage geometry on the subject's bones.
+    """
+    import opensim as osim
+
+    model = osim.Model(str(scaled_model_path))
+    model.finalizeFromProperties()
+    cg_set = model.getContactGeometrySet()
+    unscaled: list[str] = []
+    for i in range(cg_set.getSize()):
+        mesh = osim.Smith2018ContactMesh.safeDownCast(cg_set.get(i))
+        if mesh is None:
+            continue
+        sf = mesh.get_scale_factors()
+        vals = [float(sf.get(k)) for k in range(3)]
+        print(f"  Contact mesh '{mesh.getName()}' scale_factors = {[round(v, 4) for v in vals]}")
+        if all(abs(v - 1.0) < 1e-9 for v in vals):
+            unscaled.append(mesh.getName())
+    if unscaled:
+        print(
+            "WARNING: Smith2018ContactMesh(es) not scaled (scale_factors == 1): "
+            f"{', '.join(unscaled)}. Check their scale_frame sockets and the ScaleSet."
+        )
 
 
 def _run_ik_tool(

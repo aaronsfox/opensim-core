@@ -7,8 +7,9 @@ Provides:
      Smith 2018 6-DOF knee with `Blankevoort1991Ligament` and
      `Smith2018ArticularContactForce`) into a C-infinity Moco-ready model using
      `SmoothBlankevoort1991Ligament` and `SmoothSurrogateArticularContactForce`.
-  2. Standardized `MocoCasADiSolver` configuration (implicit dynamics, parallel
-     collocation nodes, central finite differences, auto ma57/mumps selection).
+  2. Standardized `MocoCasADiSolver` configuration (explicit/implicit dynamics,
+     parallel collocation nodes, central finite differences, ma57 via ipopt.opt
+     when libcoinhsl is available, otherwise mumps).
   3. Trajectory output extraction and Baseline vs. Minimized A/B comparison
      reporting.
 """
@@ -624,6 +625,18 @@ def convert_jam_model_to_smooth_moco(
                 smith.getSocket("casting_mesh").getConnecteeAsObject()
             )
 
+            # The surrogate is trained in the mesh frames (getMeshFrame()) but is wired to
+            # the mesh bodies' frames here, because the meshes are stripped from the saved
+            # model below. That is only equivalent when the mesh offsets are zero.
+            for mesh in (target_mesh, casting_mesh):
+                loc = mesh.get_location()
+                ori = mesh.get_orientation()
+                if any(abs(float(loc.get(k))) > 1e-12 or abs(float(ori.get(k))) > 1e-12 for k in range(3)):
+                    raise RuntimeError(
+                        f"Smith2018ContactMesh '{mesh.getName()}' has a non-zero location/orientation; "
+                        "the surrogate frames would not match the training frames."
+                    )
+
             surr_path = Path(effective_surrogate_map[fname]).resolve()
             if not surr_path.exists():
                 raise FileNotFoundError(
@@ -769,10 +782,65 @@ def convert_jam_model_to_smooth_moco(
 
     if output_model_path is not None:
         output_model_path.parent.mkdir(parents=True, exist_ok=True)
-        moco_model.printToXML(str(output_model_path))
+        _print_model_with_relative_surrogates(moco_model, output_model_path)
         print(f"Saved Moco-ready smooth model to {output_model_path}")
 
     return moco_model
+
+
+def _print_model_with_relative_surrogates(model, output_model_path: Path) -> None:
+    """Save `model`, storing surrogate_file paths relative to the saved file's folder.
+
+    SmoothSurrogateArticularContactForce resolves relative paths against the model
+    file's directory, so the saved .osim stays portable (e.g., HPC <-> Windows GUI).
+    The in-memory model keeps its absolute paths.
+    """
+    import opensim as osim
+
+    out_dir = Path(output_model_path).resolve().parent
+    fset = model.updForceSet()
+    originals: list[tuple[Any, str]] = []
+    for i in range(fset.getSize()):
+        surr = osim.SmoothSurrogateArticularContactForce.safeDownCast(fset.get(i))
+        if surr is None:
+            continue
+        abs_path = surr.get_surrogate_file()
+        if abs_path and Path(abs_path).is_absolute():
+            originals.append((surr, abs_path))
+            surr.set_surrogate_file(Path(os.path.relpath(abs_path, out_dir)).as_posix())
+    try:
+        model.printToXML(str(output_model_path))
+    finally:
+        for surr, abs_path in originals:
+            surr.set_surrogate_file(abs_path)
+        if originals:
+            model.finalizeFromProperties()
+            model.finalizeConnections()
+
+
+_IPOPT_OPT_MARKER = "# written by moco_jam_utils.configure_moco_casadi_solver"
+
+
+def _write_ipopt_option_file(linear_solver: str, directory: Path | None = None) -> None:
+    """Select IPOPT's linear solver through an `ipopt.opt` file in the working directory.
+
+    MocoCasADiSolver has no property for IPOPT's `linear_solver`, but IPOPT reads
+    `ipopt.opt` from the current working directory. Confirm it took effect in the
+    IPOPT log (with print_user_options it lists `linear_solver`). A stale file we
+    wrote earlier is removed when ma57 is not available, so runs never request it
+    without libcoinhsl.
+    """
+    opt_path = (directory or Path.cwd()) / "ipopt.opt"
+    ours = opt_path.exists() and _IPOPT_OPT_MARKER in opt_path.read_text(encoding="utf-8")
+    if linear_solver == "mumps":
+        if ours:
+            opt_path.unlink()
+        return
+    if opt_path.exists() and not ours:
+        print(f"Note: leaving user-provided {opt_path} untouched (wanted linear_solver={linear_solver}).")
+        return
+    opt_path.write_text(f"{_IPOPT_OPT_MARKER}\nlinear_solver {linear_solver}\n", encoding="utf-8")
+    print(f"Wrote {opt_path} (linear_solver {linear_solver}).", flush=True)
 
 
 def configure_moco_casadi_solver(
@@ -807,13 +875,11 @@ def configure_moco_casadi_solver(
         chosen_ls = linear_solver
     solver.set_optim_solver("ipopt")
     solver.set_optim_ipopt_print_level(5)
-    # Pass linear_solver to IPOPT via CasADi plugin options if available
-    if hasattr(solver, "set_optim_hessian_approximation"):
-        solver.set_optim_hessian_approximation("limited-memory")
+    _write_ipopt_option_file(chosen_ls)
     print(
         f"Configured MocoCasADiSolver: intervals={num_mesh_intervals}, "
         f"threads={threads}, dynamics={dynamics_mode}, fd={fd_scheme}, "
-        f"recommended_ipopt_ls={chosen_ls}",
+        f"ipopt_linear_solver={chosen_ls} (via ipopt.opt)",
         flush=True,
     )
     return solver
@@ -847,6 +913,19 @@ def extract_scalar_outputs(
         col = table.getDependentColumnAtIndex(col_idx)
         results[lbl] = np.array([float(col[r]) for r in range(col.size())], dtype=np.float64)
     return times, results
+
+
+def objective_breakdown(solution) -> dict[str, float]:
+    """Per-goal objective values of a MocoSolution (empty for a MocoTrajectory read from file)."""
+    terms: dict[str, float] = {}
+    if not hasattr(solution, "getObjectiveTermNames"):
+        return terms
+    try:
+        for name in list(solution.getObjectiveTermNames()):
+            terms[str(name)] = float(solution.getObjectiveTerm(name))
+    except Exception:
+        return {}
+    return terms
 
 
 def summarize_ab_comparison(

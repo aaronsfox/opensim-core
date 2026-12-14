@@ -822,8 +822,52 @@ Vec3 Smith2018ArticularContactForce::computeContactForceVector(
 
 Vec3 Smith2018ArticularContactForce::computeContactMomentVector(
     double pressure, double area, Vec3 normal, Vec3 center) const {
+    // Moment of the triangle force about the mesh frame origin: r x F.
+    // (Upstream opensim-jam used cross(F, r), which has the opposite sign.)
     const Vec3 force = normal * pressure * area;
-    return SimTK::cross(force, center);
+    return SimTK::cross(center, force);
+}
+
+SimTK::SpatialVec Smith2018ArticularContactForce::calcAppliedWrenchOnMesh(
+    const State& state, const Smith2018ContactMesh& mesh) const {
+    const SimbodyMatterSubsystem& matter = getModel().getMatterSubsystem();
+    Vector_<SpatialVec> bodyForces(matter.getNumBodies(),
+        SpatialVec(Vec3(0), Vec3(0)));
+    Vector generalizedForces(matter.getNumMobilities(), 0.0);
+    computeForce(state, bodyForces, generalizedForces);
+
+    const PhysicalFrame& frame = mesh.getMeshFrame();
+    const MobilizedBodyIndex mbx = frame.getMobilizedBodyIndex();
+    // Body forces are expressed in Ground, about the body origin.
+    const SpatialVec& F_B = bodyForces[mbx];
+    const Vec3 p_GB = matter.getMobilizedBody(mbx).getBodyOriginLocation(state);
+    const Transform& X_GF = frame.getTransformInGround(state);
+    const Vec3 M_F_G = F_B[0] + SimTK::cross(p_GB - X_GF.p(), F_B[1]);
+    return SpatialVec(~X_GF.R() * M_F_G, ~X_GF.R() * F_B[1]);
+}
+
+Vec3 Smith2018ArticularContactForce::calcTargetAppliedContactForce(
+    const State& state) const {
+    return calcAppliedWrenchOnMesh(state,
+        getConnectee<Smith2018ContactMesh>("target_mesh"))[1];
+}
+
+Vec3 Smith2018ArticularContactForce::calcTargetAppliedContactMoment(
+    const State& state) const {
+    return calcAppliedWrenchOnMesh(state,
+        getConnectee<Smith2018ContactMesh>("target_mesh"))[0];
+}
+
+Vec3 Smith2018ArticularContactForce::calcCastingAppliedContactForce(
+    const State& state) const {
+    return calcAppliedWrenchOnMesh(state,
+        getConnectee<Smith2018ContactMesh>("casting_mesh"))[1];
+}
+
+Vec3 Smith2018ArticularContactForce::calcCastingAppliedContactMoment(
+    const State& state) const {
+    return calcAppliedWrenchOnMesh(state,
+        getConnectee<Smith2018ContactMesh>("casting_mesh"))[0];
 }
 
 Smith2018ArticularContactForce::ContactStats

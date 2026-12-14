@@ -45,6 +45,38 @@ TEST_CASE("SmoothBlankevoort1991Ligament continuity and model evaluation") {
         }
     }
 
+    SECTION("Damping acts only while taut and lengthening (as in opensim-jam)") {
+        const double e = 0.10;
+        const double fSpring = lig.calcSpringForceFromStrain(e);
+        // Shortening: no damping, so total force stays at the spring force.
+        REQUIRE(lig.calcTotalForceFromStrainAndRate(e, -2.0) ==
+                Catch::Approx(fSpring).margin(1e-2));
+        // Lengthening: damping adds c * strain_rate.
+        REQUIRE(lig.calcTotalForceFromStrainAndRate(e, 2.0) ==
+                Catch::Approx(fSpring + 50.0 * 2.0).epsilon(1e-3));
+        // Slack: (near) zero regardless of strain rate, never negative.
+        for (double edot : {-5.0, 0.0, 5.0}) {
+            const double f = lig.calcTotalForceFromStrainAndRate(-0.05, edot);
+            REQUIRE(f >= 0.0);
+            REQUIRE(f < 1e-3);
+        }
+        // Small positive strain is not biased low by any extra gate/clamp
+        // (shortening, so damping is ~0 and total == spring exactly).
+        REQUIRE(lig.calcTotalForceFromStrainAndRate(0.03, -1.0) ==
+                Catch::Approx(lig.calcSpringForceFromStrain(0.03)).margin(1e-6));
+    }
+
+    SECTION("Piecewise mode matches opensim-jam Blankevoort1991Ligament") {
+        SmoothBlankevoort1991Ligament pw("pw", 5000.0, 0.03, 0.03, 50.0);
+        pw.set_enable_smooth_transitions(false);
+        pw.finalizeFromProperties();
+        REQUIRE(pw.calcTotalForceFromStrainAndRate(0.10, -1.0) ==
+                Catch::Approx(5000.0 * 0.07));
+        REQUIRE(pw.calcTotalForceFromStrainAndRate(0.10, 1.0) ==
+                Catch::Approx(5000.0 * 0.07 + 50.0));
+        REQUIRE(pw.calcTotalForceFromStrainAndRate(-0.01, 1.0) == 0.0);
+    }
+
     SECTION("Evaluates cleanly in an OpenSim Model and exposes Outputs") {
         Model model;
         auto* body = new Body("tibia", 1.0, SimTK::Vec3(0), SimTK::Inertia(1));
@@ -201,4 +233,160 @@ TEST_CASE("Smith2018ContactMesh and Smith2018ArticularContactForce elastic found
 
     std::remove(targetObj.c_str());
     std::remove(castingObj.c_str());
+}
+
+namespace {
+void writeConstantForceSurrogate(const std::string& path, double fy) {
+    // 1 linear layer with zero weights; output = y_mean, i.e. a constant
+    // force of fy (N) on the target along +Y of the target frame.
+    std::ofstream ofs(path);
+    ofs << "{\n"
+        << "  \"x_mean\": [0, 0, 0, 0, 0, 0],\n"
+        << "  \"x_std\": [1, 1, 1, 1, 1, 1],\n"
+        << "  \"y_mean\": [0, " << fy << ", 0, 0, 0, 0, 0, 0, 0],\n"
+        << "  \"y_std\": [1, 1, 1, 1, 1, 1, 1, 1, 1],\n"
+        << "  \"num_layers\": 1,\n"
+        << "  \"layer_0_in\": 6,\n"
+        << "  \"layer_0_out\": 9,\n"
+        << "  \"layer_0_tanh\": 0,\n"
+        << "  \"layer_0_W\": [";
+    for (int i = 0; i < 54; ++i) ofs << (i ? ",0" : "0");
+    ofs << "],\n"
+        << "  \"layer_0_b\": [0, 0, 0, 0, 0, 0, 0, 0, 0]\n"
+        << "}\n";
+}
+} // namespace
+
+TEST_CASE("Smith2018ArticularContactForce moment output matches applied forces") {
+    // Same quads as above but offset +5 cm along Y, so the contact moment
+    // about the mesh origin is non-zero: r x F with r = (0, 0.05, 0).
+    const auto cwd = std::filesystem::current_path();
+    const std::string targetObj = (cwd / "test_jam_target_offset.obj").string();
+    const std::string castingObj = (cwd / "test_jam_casting_offset.obj").string();
+    {
+        std::ofstream ofs(targetObj);
+        ofs << "v 0.0 0.04 -0.01\nv 0.0 0.06 -0.01\nv 0.0 0.06 0.01\n"
+            << "v 0.0 0.04 0.01\nf 1 2 3\nf 1 3 4\n";
+    }
+    {
+        std::ofstream ofs(castingObj);
+        ofs << "v 0.0 0.04 -0.01\nv 0.0 0.06 -0.01\nv 0.0 0.06 0.01\n"
+            << "v 0.0 0.04 0.01\nf 1 3 2\nf 1 4 3\n";
+    }
+
+    Model model;
+    auto* femur = new Body("femur", 2.0, SimTK::Vec3(0), SimTK::Inertia(1));
+    auto* tibia = new Body("tibia", 2.0, SimTK::Vec3(0), SimTK::Inertia(1));
+    model.addBody(femur);
+    model.addBody(tibia);
+    model.addJoint(new WeldJoint("ground_femur", model.getGround(), *femur));
+    auto* jSlide = new SliderJoint("knee_slide", *femur, *tibia);
+    model.addJoint(jSlide);
+
+    auto* targetMesh = new Smith2018ContactMesh("femur_cart", targetObj, *femur);
+    auto* castingMesh = new Smith2018ContactMesh("tibia_cart", castingObj, *tibia);
+    for (auto* m : {targetMesh, castingMesh}) {
+        m->set_elastic_modulus(1.0e6);
+        m->set_poissons_ratio(0.45);
+        m->set_thickness(0.005);
+        model.addContactGeometry(m);
+    }
+    auto* contact = new Smith2018ArticularContactForce(
+        "tf_mesh_contact", *targetMesh, *castingMesh);
+    contact->set_elastic_foundation_formulation("linear");
+    contact->set_use_lumped_contact_model(true);
+    contact->set_min_proximity(0.0);
+    contact->set_max_proximity(0.01);
+    model.addForce(contact);
+
+    SimTK::State s = model.initSystem();
+    jSlide->getCoordinate().setValue(s, -0.001);
+    model.realizeDynamics(s);
+
+    const SimTK::Vec3 F_stat = contact->getCastingTotalContactForce(s);
+    const SimTK::Vec3 M_stat = contact->getCastingTotalContactMoment(s);
+    const SimTK::Vec3 F_app = contact->calcCastingAppliedContactForce(s);
+    const SimTK::Vec3 M_app = contact->calcCastingAppliedContactMoment(s);
+
+    REQUIRE(F_app[0] > 0.0);
+    // Analytic: r x F with r = (0, 0.05, 0), F = (Fx, 0, 0) -> Mz = -0.05 Fx.
+    REQUIRE(M_app[2] == Catch::Approx(-0.05 * F_app[0]).epsilon(1e-6));
+    for (int i = 0; i < 3; ++i) {
+        REQUIRE(F_stat[i] == Catch::Approx(F_app[i]).margin(1e-6));
+        REQUIRE(M_stat[i] == Catch::Approx(M_app[i]).margin(1e-6));
+    }
+    // Newton's 3rd law between the two (axis-aligned) mesh frames.
+    const SimTK::Vec3 F_tgt = contact->calcTargetAppliedContactForce(s);
+    for (int i = 0; i < 3; ++i) {
+        REQUIRE(F_tgt[i] == Catch::Approx(-F_app[i]).margin(1e-6));
+    }
+
+    std::remove(targetObj.c_str());
+    std::remove(castingObj.c_str());
+}
+
+TEST_CASE("SmoothSurrogateArticularContactForce damping increases force on approach") {
+    const std::string jsonPath = "test_surrogate_constant_force.json";
+    writeConstantForceSurrogate(jsonPath, 100.0);
+
+    // Target = ground; the constant force on the target is +Y, i.e. the
+    // casting body sits below and pushes the target up. Moving the casting
+    // body +Y therefore means approaching (penetrating).
+    Model model;
+    auto* tibia = new Body("tibia", 2.0, SimTK::Vec3(0), SimTK::Inertia(1));
+    model.addBody(tibia);
+    auto* freeJoint = new FreeJoint("free", model.getGround(), *tibia);
+    model.addJoint(freeJoint);
+    auto* contact = new SmoothSurrogateArticularContactForce(
+        "contact", model.getGround(), *tibia, jsonPath);
+    contact->set_damping_coefficient(0.05);
+    model.addForce(contact);
+
+    SimTK::State s = model.initSystem();
+    const Coordinate& ty =
+        freeJoint->getCoordinate(FreeJoint::Coord::TranslationY);
+    ty.setValue(s, -0.05);
+
+    ty.setSpeedValue(s, 1.0); // approaching
+    model.realizeDynamics(s);
+    const double fApproach = contact->getContactForce(s)[1];
+
+    ty.setSpeedValue(s, -1.0); // separating
+    model.realizeDynamics(s);
+    const double fSeparate = contact->getContactForce(s)[1];
+
+    REQUIRE(fApproach == Catch::Approx(105.0).epsilon(1e-3));
+    REQUIRE(fSeparate == Catch::Approx(95.0).epsilon(1e-3));
+
+    std::remove(jsonPath.c_str());
+}
+
+TEST_CASE("SmoothSurrogateArticularContactForce rejects mis-shaped networks") {
+    const std::string jsonPath = "test_surrogate_bad_shape.json";
+    {
+        // Last layer outputs 8 channels instead of 9.
+        std::ofstream ofs(jsonPath);
+        ofs << "{\n"
+            << "  \"x_mean\": [0, 0, 0, 0, 0, 0],\n"
+            << "  \"x_std\": [1, 1, 1, 1, 1, 1],\n"
+            << "  \"y_mean\": [0, 0, 0, 0, 0, 0, 0, 0, 0],\n"
+            << "  \"y_std\": [1, 1, 1, 1, 1, 1, 1, 1, 1],\n"
+            << "  \"num_layers\": 1,\n"
+            << "  \"layer_0_in\": 6,\n"
+            << "  \"layer_0_out\": 8,\n"
+            << "  \"layer_0_tanh\": 0,\n"
+            << "  \"layer_0_W\": [";
+        for (int i = 0; i < 48; ++i) ofs << (i ? ",0" : "0");
+        ofs << "],\n"
+            << "  \"layer_0_b\": [0, 0, 0, 0, 0, 0, 0, 0]\n"
+            << "}\n";
+    }
+    Model model;
+    auto* tibia = new Body("tibia", 2.0, SimTK::Vec3(0), SimTK::Inertia(1));
+    model.addBody(tibia);
+    model.addJoint(new FreeJoint("free", model.getGround(), *tibia));
+    model.addForce(new SmoothSurrogateArticularContactForce(
+        "contact", model.getGround(), *tibia, jsonPath));
+    REQUIRE_THROWS(model.initSystem());
+    std::remove(jsonPath.c_str());
 }

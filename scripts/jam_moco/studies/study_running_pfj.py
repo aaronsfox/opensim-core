@@ -106,12 +106,13 @@ def _build_running_study(
 
     # 4. PFJ contact stress / force minimization goal (MocoOutputGoal)
     if pfj_weight > 0.0:
-        pfj_goal = osim.MocoOutputGoal(f"pfj_{pfj_metric}", pfj_weight)
+        # MocoOutputGoal has no output scaling, so normalize via the weight:
+        # w * (x / scale)^2 == (w / scale^2) * x^2 (exponent = 2).
+        goal_weight = pfj_weight / (pfj_scale**2) if pfj_scale > 0.0 else pfj_weight
+        pfj_goal = osim.MocoOutputGoal(f"pfj_{pfj_metric}", goal_weight)
         pfj_goal.setOutputPath(f"{pfj_force_path}|{pfj_metric}")
         pfj_goal.setExponent(2)
         pfj_goal.setDivideByDuration(True)
-        if pfj_scale > 0.0 and hasattr(pfj_goal, "setScaleFactor"):
-            pfj_goal.setScaleFactor(1.0 / pfj_scale)
         problem.addGoal(pfj_goal)
 
     solver = configure_moco_casadi_solver(

@@ -39,6 +39,17 @@ namespace OpenSim {
  * Includes Kreisselmeier-Steinhauser (KS) smooth peak pressure outputs
  * (`casting_total_smooth_max_pressure` and `target_total_smooth_max_pressure`)
  * for surrogate model training and post-hoc validation with OpenSim Moco.
+ * The KS value is the mean-normalized form
+ *   p_max + log( (1/N) * sum_i exp(rho * (p_i - p_max)) ) / rho,
+ * which never exceeds the true max pressure and underestimates it by at most
+ * log(N) / rho (N = number of contacting triangles).
+ *
+ * Contact moment convention: `*_total_contact_moment` and
+ * `*_regional_contact_moment` are the moment (r x F) of the triangle contact
+ * forces acting on that mesh, about the mesh frame origin, expressed in the
+ * mesh frame. NOTE: this intentionally differs from upstream opensim-jam,
+ * which reports cross(F, r) = -(r x F). Only the reported outputs are
+ * affected; the forces applied in computeForce() are identical.
  */
 class OSIMJAM_API Smith2018ArticularContactForce : public Force {
     OpenSim_DECLARE_CONCRETE_OBJECT(Smith2018ArticularContactForce, Force);
@@ -592,6 +603,20 @@ public:
             state, this->_casting_regional_contact_momentCV);
     }
 
+    /** Net contact force actually applied by computeForce() to the target
+    mesh's body, expressed in the target mesh frame. Independent of the
+    contact-stat outputs; use it as ground truth (e.g., surrogate training).
+    The state must be realized to at least Stage::Position. */
+    SimTK::Vec3 calcTargetAppliedContactForce(const SimTK::State& state) const;
+    /** Net contact moment actually applied by computeForce() to the target
+    mesh's body, about the target mesh frame origin, expressed in the target
+    mesh frame. */
+    SimTK::Vec3 calcTargetAppliedContactMoment(const SimTK::State& state) const;
+    /** As calcTargetAppliedContactForce(), for the casting mesh. */
+    SimTK::Vec3 calcCastingAppliedContactForce(const SimTK::State& state) const;
+    /** As calcTargetAppliedContactMoment(), for the casting mesh. */
+    SimTK::Vec3 calcCastingAppliedContactMoment(const SimTK::State& state) const;
+
     double computePotentialEnergy(const SimTK::State& state) const override;
 
     void computeForce(const SimTK::State& state,
@@ -642,6 +667,13 @@ protected:
 #endif
 
     void realizeContactMetricCaches(const SimTK::State& state) const;
+
+#ifndef SWIG
+    /** Spatial force [moment, force] applied by computeForce() to the body of
+    `mesh`, about the mesh frame origin, expressed in the mesh frame. */
+    SimTK::SpatialVec calcAppliedWrenchOnMesh(const SimTK::State& state,
+        const Smith2018ContactMesh& mesh) const;
+#endif
 
 private:
     void setNull();

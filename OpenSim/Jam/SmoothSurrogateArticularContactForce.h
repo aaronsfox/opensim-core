@@ -29,7 +29,7 @@ namespace OpenSim {
  *   - Zero heap allocations during computeForce() (stack buffers up to
  *     kMaxLayerWidth = 128).
  *   - 100% thread-safe: model weights are immutable after
- *     extendFinalizeFromProperties(), and all per-state evaluations live in
+ *     extendConnectToModel(), and all per-state evaluations live in
  *     SimTK::State cache variables.
  */
 class OSIMJAM_API SmoothSurrogateArticularContactForce : public Force {
@@ -54,12 +54,15 @@ public:
     //==========================================================================
     OpenSim_DECLARE_PROPERTY(surrogate_file, std::string,
         "Path to the JSON file containing trained MLP weights and "
-        "standardization parameters exported from the Python training script.");
+        "standardization parameters exported from the Python training script. "
+        "Relative paths are resolved against the model file's directory "
+        "first, then the current working directory.");
 
     OpenSim_DECLARE_PROPERTY(damping_coefficient, double,
-        "Smooth Hunt-Crossley-style viscous contact damping factor (s/m) "
-        "scaling the relative velocity opposing interpenetration. "
-        "Default is 0.05.");
+        "Smooth Hunt-Crossley-style viscous contact damping factor (s/m): the "
+        "elastic wrench is scaled by softplus(1 + c * v), where v is the "
+        "casting body's approach speed toward the target along the contact "
+        "force direction (force increases while approaching). Default 0.05.");
 
     OpenSim_DECLARE_PROPERTY(pressure_smoothing_width, double,
         "Softplus smoothing width (Pa) enforcing non-negative pressure outputs. "
@@ -135,6 +138,7 @@ public:
 
 protected:
     void extendFinalizeFromProperties() override;
+    void extendConnectToModel(Model& model) override;
     void extendAddToSystem(SimTK::MultibodySystem& system) const override;
     void computeForce(const SimTK::State& s,
         SimTK::Vector_<SimTK::SpatialVec>& bodyForces,
@@ -143,6 +147,7 @@ protected:
 private:
     void constructProperties();
     void loadSurrogateFromFile(const std::string& filepath);
+    std::string resolveSurrogatePath(const Model& model) const;
     const EvaluationResult& getCachedElasticResult(const SimTK::State& s) const;
     SimTK::SpatialVec getCachedDampedWrench(const SimTK::State& s) const;
     static double smoothPositive(double x, double width);

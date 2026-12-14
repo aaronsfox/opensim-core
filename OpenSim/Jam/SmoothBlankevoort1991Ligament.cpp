@@ -35,6 +35,7 @@ void SmoothBlankevoort1991Ligament::constructProperties() {
     constructProperty_enable_smooth_transitions(true);
     constructProperty_strain_smoothing_width(0.002);
     constructProperty_force_smoothing_width(1.0);
+    constructProperty_strain_rate_smoothing_width(0.01);
 }
 
 //==============================================================================
@@ -61,6 +62,9 @@ void SmoothBlankevoort1991Ligament::extendFinalizeFromProperties() {
     OPENSIM_THROW_IF_FRMOBJ(get_force_smoothing_width() <= 0.0,
         InvalidPropertyValue, getProperty_force_smoothing_width().getName(),
         "force_smoothing_width must be strictly positive.");
+    OPENSIM_THROW_IF_FRMOBJ(get_strain_rate_smoothing_width() <= 0.0,
+        InvalidPropertyValue, getProperty_strain_rate_smoothing_width().getName(),
+        "strain_rate_smoothing_width must be strictly positive.");
 }
 
 void SmoothBlankevoort1991Ligament::extendAddToSystem(
@@ -137,24 +141,29 @@ double SmoothBlankevoort1991Ligament::calcDampingForceFromStrainAndRate(
         return 0.0;
     }
     if (!get_enable_smooth_transitions()) {
-        return (strain > 0.0) ? (c * strainRate) : 0.0;
+        // Matches opensim-jam / OpenSim Blankevoort1991Ligament: damping acts
+        // only while taut AND lengthening, phased in over 0 <= strain <= 0.01.
+        if (strain <= 0.0 || strainRate <= 0.0) {
+            return 0.0;
+        }
+        const double x = std::min(strain / 0.01, 1.0);
+        const double step = x * x * x * (10.0 - 15.0 * x + 6.0 * x * x);
+        return c * strainRate * step;
     }
+    // Smooth counterpart: tanh gate on strain, softplus on strain rate, so the
+    // damping force is >= 0 and (to within the smoothing widths) only acts
+    // while the ligament is taut and lengthening.
     const double gate = smoothStep(strain, get_strain_smoothing_width());
-    return gate * c * strainRate;
+    return c * gate *
+           smoothPositive(strainRate, get_strain_rate_smoothing_width());
 }
 
 double SmoothBlankevoort1991Ligament::calcTotalForceFromStrainAndRate(
     double strain, double strainRate) const {
-    const double fSpring = calcSpringForceFromStrain(strain);
-    const double fDamp = calcDampingForceFromStrainAndRate(strain, strainRate);
-    const double fRaw = fSpring + fDamp;
-
-    if (!get_enable_smooth_transitions()) {
-        return std::max(0.0, fRaw);
-    }
-    const double fClamped = smoothPositive(fRaw, get_force_smoothing_width());
-    const double gate = smoothStep(strain, get_strain_smoothing_width());
-    return gate * fClamped;
+    // Both terms are non-negative by construction, so no clamp or extra gate
+    // is needed (and none biases the small-strain force).
+    return calcSpringForceFromStrain(strain) +
+           calcDampingForceFromStrainAndRate(strain, strainRate);
 }
 
 //==============================================================================

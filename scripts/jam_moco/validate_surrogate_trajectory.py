@@ -29,13 +29,19 @@ from pathlib import Path
 
 import numpy as np
 
+from sample_articular_contact import target_applied_wrench, target_wrench_from_stats
 from train_surrogate_contact import CHANNEL_NAMES, eval_surrogate_json
 
 
 def _evaluate_trajectory_on_mesh(
     model_path: Path, contact_force_path: str, sto_path: Path
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Replay all frames in `sto_path` through Smith2018ArticularContactForce."""
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Replay all frames in `sto_path` through Smith2018ArticularContactForce.
+
+    The reference wrench is the one computeForce() actually applies to the target body
+    (not the reported contact-stat outputs), so output-convention errors cannot hide.
+    Also returns, per frame, |wrench_from_stats - wrench_applied| as a convention check.
+    """
     import opensim as osim
 
     osim.Logger.setLevelString("error")
@@ -81,6 +87,7 @@ def _evaluate_trajectory_on_mesh(
     X = np.empty((n_rows, 6), dtype=np.float64)
     Y = np.empty((n_rows, 9), dtype=np.float64)
     max_p_arr = np.empty(n_rows, dtype=np.float64)
+    conv_err = np.empty((n_rows, 2), dtype=np.float64)  # [force N, moment N*m]
 
     for r in range(n_rows):
         row = table.getRowAtIndex(r)
@@ -99,20 +106,10 @@ def _evaluate_trajectory_on_mesh(
         eul = rot.convertRotationToBodyFixedXYZ()
         X[r] = [p.get(0), p.get(1), p.get(2), eul.get(0), eul.get(1), eul.get(2)]
 
-        R_TC = np.array([[rot.get(a, b) for b in range(3)] for a in range(3)], dtype=np.float64)
-        p_TC = np.array([p.get(0), p.get(1), p.get(2)], dtype=np.float64)
-
-        n_tris = float(contact.getCastingNumContactingTriangles(state))
-        if n_tris > 0.0:
-            fc_v = contact.getCastingTotalContactForce(state)
-            mc_v = contact.getCastingTotalContactMoment(state)
-            F_C = np.array([fc_v.get(0), fc_v.get(1), fc_v.get(2)], dtype=np.float64)
-            M_C = np.array([mc_v.get(0), mc_v.get(1), mc_v.get(2)], dtype=np.float64)
-            F_T = -(R_TC @ F_C)
-            M_T = -(R_TC @ M_C) + np.cross(p_TC, F_T)
-        else:
-            F_T = np.zeros(3, dtype=np.float64)
-            M_T = np.zeros(3, dtype=np.float64)
+        F_T, M_T = target_applied_wrench(contact, state)
+        F_s, M_s = target_wrench_from_stats(contact, state, casting_frame, target_frame)
+        conv_err[r, 0] = float(np.linalg.norm(F_T - F_s))
+        conv_err[r, 1] = float(np.linalg.norm(M_T - M_s))
 
         Y[r, 0:3] = F_T
         Y[r, 3:6] = M_T
@@ -121,7 +118,7 @@ def _evaluate_trajectory_on_mesh(
         Y[r, 8] = float(contact.getCastingTotalContactArea(state))
         max_p_arr[r] = float(contact.getCastingTotalMaxPressure(state))
 
-    return times, X, Y, max_p_arr
+    return times, X, Y, max_p_arr, conv_err
 
 
 def parse_args() -> argparse.Namespace:
@@ -147,7 +144,7 @@ def main() -> None:
     args = parse_args()
     payload = json.loads(args.surrogate_json.read_text(encoding="utf-8"))
 
-    times, X, Y_mesh, max_p_mesh = _evaluate_trajectory_on_mesh(
+    times, X, Y_mesh, max_p_mesh, conv_err = _evaluate_trajectory_on_mesh(
         args.model, args.contact_force, args.trajectory
     )
     Y_surr = eval_surrogate_json(payload, X)
@@ -170,6 +167,12 @@ def main() -> None:
         f"Mesh true max pressure: {np.max(max_p_mesh) / 1e6:.2f} MPa"
     )
     print(f"Flagged OOD frames: {int(flagged.sum())}/{len(times)}")
+    print(
+        f"Convention check (stats-derived vs applied wrench): max force diff "
+        f"{np.max(conv_err[:, 0]):.3g} N, max moment diff {np.max(conv_err[:, 1]):.3g} N*m"
+    )
+    if np.max(conv_err[:, 1]) > 1e-3 * max(1.0, float(np.max(np.abs(Y_mesh[:, 3:6])))):
+        print("WARNING: contact-stat outputs disagree with the applied wrench; check the build.")
 
     if args.export_retrain_npz is not None:
         args.export_retrain_npz.parent.mkdir(parents=True, exist_ok=True)
