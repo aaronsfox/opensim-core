@@ -135,13 +135,59 @@ def _build_landing_study(
     # 1. Kinematics tracking goal (tight for baseline, very light for predictive Stage 2)
     # Zero out weights on passive 6-DOF knee/PFJ secondary coordinates (which IK held at 0)
     # so cartilage contact and ligaments govern their natural equilibrium freely.
+    # When --ground-contact is enabled, also zero pelvis_ty/value weight and track
+    # pelvis_ty/speed instead (plus constrain initial pelvis_ty/speed at t0) so vertical
+    # contact sphere / ground plane offsets never fight kinematics tracking.
     if tracking_weight > 0.0:
         tracking = osim.MocoStateTrackingGoal("kinematics_tracking", tracking_weight)
-        ref_proc = osim.TableProcessor(str(states_ref_path))
-        ref_proc.append(osim.TabOpUseAbsoluteStateNames())
-        tracking.setReference(ref_proc)
-        tracking.setAllowUnusedReferences(True)
+        pelvis_ty_path = None
         coord_set = model.getCoordinateSet()
+        for i in range(coord_set.getSize()):
+            c = coord_set.get(i)
+            if c.getName() == "pelvis_ty":
+                pelvis_ty_path = c.getAbsolutePathString()
+                break
+
+        if ground_contact and pelvis_ty_path is not None:
+            ref_model = osim.Model(model)
+            ref_model.initSystem()
+            ref_proc = osim.TableProcessor(str(states_ref_path))
+            ref_proc.append(osim.TabOpUseAbsoluteStateNames())
+            ref_table = ref_proc.processAndConvertToRadians(ref_model)
+            del ref_model
+
+            val_col_name = f"{pelvis_ty_path}/value"
+            spd_col_name = f"{pelvis_ty_path}/speed"
+            if ref_table.hasColumn(val_col_name) and not ref_table.hasColumn(spd_col_name):
+                r_times = np.array(list(ref_table.getIndependentColumn()), dtype=np.float64)
+                col_view = ref_table.getDependentColumn(val_col_name)
+                ty_vals = np.array([float(col_view[r]) for r in range(col_view.size())], dtype=np.float64)
+                ty_spds = np.gradient(ty_vals, r_times)
+                spd_vec = osim.Vector(len(ty_spds), 0.0)
+                for idx, sv in enumerate(ty_spds):
+                    spd_vec.set(idx, float(sv))
+                ref_table.appendColumn(spd_col_name, spd_vec)
+
+                # Constrain initial vertical landing speed at t0 around experimental IK speed
+                # while leaving pelvis_ty/value completely free to align with the ground plane.
+                v_y0 = float(np.interp(t0, r_times, ty_spds))
+                problem.setStateInfo(
+                    spd_col_name,
+                    osim.MocoBounds(),
+                    osim.MocoInitialBounds(v_y0 - 0.25, v_y0 + 0.25),
+                )
+                print(
+                    f"Ground-contact vertical alignment: zeroed pelvis_ty/value weight, "
+                    f"tracking pelvis_ty/speed (t0 initial bounds=[{v_y0 - 0.25:.2f}, {v_y0 + 0.25:.2f}] m/s).",
+                    flush=True,
+                )
+            tracking.setReference(osim.TableProcessor(ref_table))
+        else:
+            ref_proc = osim.TableProcessor(str(states_ref_path))
+            ref_proc.append(osim.TabOpUseAbsoluteStateNames())
+            tracking.setReference(ref_proc)
+
+        tracking.setAllowUnusedReferences(True)
         for i in range(coord_set.getSize()):
             c = coord_set.get(i)
             cname = c.getName()
@@ -149,6 +195,9 @@ def _build_landing_study(
             if cname in PASSIVE_KNEE_COORDS:
                 tracking.setWeightForState(f"{c_path}/value", 0.0)
                 tracking.setWeightForState(f"{c_path}/speed", 0.0)
+            elif ground_contact and cname == "pelvis_ty":
+                tracking.setWeightForState(f"{c_path}/value", 0.0)
+                tracking.setWeightForState(f"{c_path}/speed", 2.0)
             elif enforce_bilateral_symmetry and cname == "pelvis_tx":
                 # Keep mediolateral COM centered between both feet so zero-residual dynamics
                 # prevent shifting weight onto the unmodeled left leg.

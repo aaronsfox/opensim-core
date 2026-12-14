@@ -346,7 +346,7 @@ def _add_coordinate_actuator(
 def add_foot_ground_contact_spheres(
     model,
     ground_y: float = 0.0,
-    stiffness: float = 1.0e6,
+    stiffness: float = 3.0e6,
     dissipation: float = 2.0,
     friction: float = 0.8,
 ) -> tuple[list[str], list[str]]:
