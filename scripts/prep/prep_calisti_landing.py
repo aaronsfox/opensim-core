@@ -50,7 +50,7 @@ import json
 import re
 import shutil
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import numpy as np
 
@@ -60,6 +60,15 @@ sys.path.insert(0, str(HERE.parent / "comak"))
 
 import c3d_io  # noqa: E402
 import model_prep as mp  # noqa: E402
+
+def rel(path: Path, base: Path) -> str:
+    """`path` relative to `base` (POSIX). Setup files store paths relative to their own
+    folder (the OpenSim/COMAK tools chdir there when run from the file), so a project
+    folder can be copied between machines unchanged."""
+    import os
+
+    return Path(os.path.relpath(Path(path).resolve(), Path(base).resolve())).as_posix()
+
 
 JAM_MODEL_DIR = Path("projects/comak_walking/data/jam-resources/models/knee_healthy/lenhart2015")
 
@@ -191,7 +200,7 @@ def model_joint_centre_check(model_path: Path) -> None:
 def write_scale_setup(models_dir: Path, marker_model: Path, static_trc: Path, t0: float, t1: float,
                       mass: float, height: float, sub: str) -> tuple[Path, Path]:
     """ScaleTool XML in models_dir (paths relative to it: the tool chdirs there)."""
-    rel = lambda p: Path(__import__("os").path.relpath(p.resolve(), models_dir.resolve())).as_posix()
+    rel_m = lambda p: rel(p, models_dir)  # noqa: E731
     scaled = models_dir / f"{sub}_lenhart2015_scaled.osim"
 
     def meas(name, pairs, bodies):
@@ -228,7 +237,7 @@ def write_scale_setup(models_dir: Path, marker_model: Path, static_trc: Path, t0
     <mass>{mass:.3f}</mass>
     <height>{height * 1000:.1f}</height>
     <age>-1</age>
-    <GenericModelMaker><model_file>{rel(marker_model)}</model_file></GenericModelMaker>
+    <GenericModelMaker><model_file>{rel_m(marker_model)}</model_file></GenericModelMaker>
     <ModelScaler>
       <apply>true</apply>
       <scaling_order>measurements</scaling_order>
@@ -237,7 +246,7 @@ def write_scale_setup(models_dir: Path, marker_model: Path, static_trc: Path, t0
 {measurements}
         </objects>
       </MeasurementSet>
-      <marker_file>{rel(static_trc)}</marker_file>
+      <marker_file>{rel_m(static_trc)}</marker_file>
       <time_range>{t0:.4f} {t1:.4f}</time_range>
       <preserve_mass_distribution>true</preserve_mass_distribution>
       <output_model_file>Unassigned</output_model_file>
@@ -250,7 +259,7 @@ def write_scale_setup(models_dir: Path, marker_model: Path, static_trc: Path, t0
 {tasks}
         </objects>
       </IKTaskSet>
-      <marker_file>{rel(static_trc)}</marker_file>
+      <marker_file>{rel_m(static_trc)}</marker_file>
       <time_range>{t0:.4f} {t1:.4f}</time_range>
       <output_model_file>{scaled.name}</output_model_file>
       <output_motion_file>{sub}_static_pose.mot</output_motion_file>
@@ -421,7 +430,7 @@ def prep_trial(c3d: Path, proc: Path, trial: str, side: str, mass: float, args) 
     i100 = int(np.argmin(np.abs(ft - (ic + 0.1))))
     in_win = {k: v for k, v in gaps.items() if np.isnan(markers[k][mk]).any()}
     summary = {
-        "trial": trial, "c3d": str(c3d), "side": side, "plate": args.plate,
+        "trial": trial, "c3d": c3d.name, "side": side, "plate": args.plate,
         "ic_time": round(ic, 4), "ic_threshold_n": args.threshold,
         "analysis_window": [round(a0, 4), round(a1, 4)],
         "processing_window": [round(p0, 4), round(p1, 4)],
@@ -459,11 +468,11 @@ def run_standard_ik(model: Path, trc: Path, t0: float, t1: float, out_dir: Path,
     setup.write_text(f"""<?xml version="1.0" encoding="UTF-8" ?>
 <OpenSimDocument Version="40000">
   <InverseKinematicsTool name="{trial}">
-    <results_directory>{out_dir.resolve().as_posix()}</results_directory>
-    <model_file>{model.resolve().as_posix()}</model_file>
-    <marker_file>{trc.resolve().as_posix()}</marker_file>
+    <results_directory>.</results_directory>
+    <model_file>{rel(model, out_dir)}</model_file>
+    <marker_file>{rel(trc, out_dir)}</marker_file>
     <time_range>{t0:.4f} {t1:.4f}</time_range>
-    <output_motion_file>{mot.resolve().as_posix()}</output_motion_file>
+    <output_motion_file>{mot.name}</output_motion_file>
     <report_errors>true</report_errors>
     <report_marker_locations>false</report_marker_locations>
     <accuracy>1e-05</accuracy>
@@ -475,7 +484,15 @@ def run_standard_ik(model: Path, trc: Path, t0: float, t1: float, out_dir: Path,
   </InverseKinematicsTool>
 </OpenSimDocument>
 """, encoding="utf-8")
-    if not osim.InverseKinematicsTool(str(setup.resolve())).run():
+    # InverseKinematicsTool opens model_file before it changes to the setup folder, so
+    # hand it the model here; the setup keeps the portable relative path (run it from
+    # its own folder, or with opensim-cmd from there).
+    tool = osim.InverseKinematicsTool(str(setup.resolve()))
+    ik_model = osim.Model(str(model.resolve()))  # keep a reference: the tool does not own it
+    tool.setModel(ik_model)
+    ok = tool.run()
+    del tool, ik_model
+    if not ok:
         raise RuntimeError(f"InverseKinematicsTool failed ({setup})")
     return mot
 
@@ -495,11 +512,14 @@ def comak_sweep_tool(osim, model: Path, sweep_dir: Path):
     """Subject-level COMAK-IK secondary-constraint sweep (exampleWalking.m settings)."""
     from run_comak_walking import build_comak_ik
 
-    ik = build_comak_ik(osim, model.resolve(), Path("unused.trc"), sweep_dir.resolve(), 0.0, 0.0)
+    ik = build_comak_ik(osim, PurePosixPath(rel(model, sweep_dir)), PurePosixPath("unused.trc"),
+                        PurePosixPath("."), 0.0, 0.0)
     ik.set_results_prefix("sweep")
     ik.set_perform_inverse_kinematics(False)
-    ik.set_constrained_model_file(str((sweep_dir / "comak_ik_constrained_model.osim").resolve()))
+    ik.set_constrained_model_file("comak_ik_constrained_model.osim")
+    ik.set_secondary_constraint_function_file("secondary_coordinate_constraint_functions.xml")
     ik.set_marker_file("")
+    ik.set_output_motion_file("")
     ik.set_IKTaskSet(osim.IKTaskSet())
     return ik
 
@@ -509,11 +529,12 @@ def comak_ik_tool(osim, model: Path, functions: Path, trc: Path, out_dir: Path, 
     """Trial COMAK-IK: marker IK with secondaries coupled to knee_flex_r by the sweep splines."""
     from run_comak_walking import build_comak_ik
 
-    ik = build_comak_ik(osim, model.resolve(), trc.resolve(), out_dir.resolve(), t0, t1)
+    ik = build_comak_ik(osim, PurePosixPath(rel(model, out_dir)), PurePosixPath(rel(trc, out_dir)),
+                        PurePosixPath("."), t0, t1)
     ik.set_results_prefix(trial)
     ik.set_perform_secondary_constraint_sim(False)
-    ik.set_secondary_constraint_function_file(str(functions.resolve()))
-    ik.set_constrained_model_file(str((out_dir / "comak_ik_constrained_model.osim").resolve()))
+    ik.set_secondary_constraint_function_file(rel(functions, out_dir))
+    ik.set_constrained_model_file("comak_ik_constrained_model.osim")
     ik.set_output_motion_file(f"{trial}_comak_ik.mot")
     ik.set_IKTaskSet(ik_tasks(osim, DYNAMIC_WEIGHTS))
     return ik
@@ -523,8 +544,8 @@ def comak_tool(osim, model: Path, ik_mot: Path, ext: Path, reserves: Path, out_d
                t0: float, t1: float, dt: float):
     from run_comak_walking import build_comak
 
-    c = build_comak(osim, model.resolve(), ik_mot.resolve(), ext.resolve(), reserves.resolve(),
-                    out_dir.resolve(), t0, t1)
+    r = lambda q: PurePosixPath(rel(q, out_dir))  # noqa: E731
+    c = build_comak(osim, r(model), r(ik_mot), r(ext), r(reserves), PurePosixPath("."), t0, t1)
     c.set_results_prefix(trial)
     c.set_settle_sim_results_prefix(f"{trial}_settle_sim")
     c.set_time_step(dt)
@@ -625,11 +646,12 @@ def main() -> None:
     functions = sweep_dir / "secondary_coordinate_constraint_functions.xml"
     if has_comak:
         sweep = comak_sweep_tool(osim, comak_ik_model, sweep_dir)
-        sweep.set_secondary_constraint_function_file(str(functions.resolve()))
-        sweep.printToXML(str(sweep_dir / "comak_ik_sweep_settings.xml"))
+        sweep_xml = sweep_dir / "comak_ik_sweep_settings.xml"
+        sweep.printToXML(str(sweep_xml))
     if has_comak and args.run_comak_sweep:
         print("Running COMAK-IK secondary constraint sweep...", flush=True)
-        if not sweep.run():
+        # Run from the file so relative paths resolve against its folder.
+        if not osim.COMAKInverseKinematicsTool(str(sweep_xml.resolve())).run():
             raise RuntimeError("COMAK-IK sweep failed")
 
     for trial in args.trials:
@@ -651,7 +673,8 @@ def main() -> None:
         cik_dir = res / "comak_ik"
         cik_dir.mkdir(parents=True, exist_ok=True)
         cik = comak_ik_tool(osim, comak_ik_model, functions, trc, cik_dir, trial, p0, p1)
-        cik.printToXML(str(cik_dir / "comak_ik_settings.xml"))
+        cik_xml = cik_dir / "comak_ik_settings.xml"
+        cik.printToXML(str(cik_xml))
         comak_dir = res / "comak"
         comak_dir.mkdir(parents=True, exist_ok=True)
         ctool = comak_tool(osim, scaled, cik_dir / f"{trial}_comak_ik.mot", ext, reserves, comak_dir,
@@ -661,7 +684,7 @@ def main() -> None:
             if not functions.exists():
                 raise SystemExit(f"{functions} missing: run with --run-comak-sweep first")
             print(f"Running COMAK-IK for {trial}...", flush=True)
-            if not cik.run():
+            if not osim.COMAKInverseKinematicsTool(str(cik_xml.resolve())).run():
                 raise RuntimeError("COMAK-IK failed")
     print("Done.")
 
