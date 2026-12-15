@@ -28,9 +28,10 @@ Per landing trial (plate 1 for SLH):
      3rd-order zero-lag Butterworth, as in Calisti et al.), then cropped.
      GRF applied to calcn_<side> from the trial name (_r_ / _l_).
   7. Standard IK (knee secondaries locked at default) -> results/<sub>/<trial>/ik.
-  8. COMAK-IK settings (constrained IK with the subject's sweep functions) and a
-     COMAKTool settings template over the analysis window; run COMAK-IK with
-     --run-comak-ik (needs the sweep).
+  8. COMAK-IK settings (constrained IK with the subject's sweep functions) and
+     COMAKTool settings over the analysis window; run COMAK-IK with
+     --run-comak-ik (needs the sweep) and COMAKTool + inverse dynamics with
+     --run-comak (needs COMAK-IK; summary in comak/<trial>_comak_summary.json).
 
 Layout (project root default projects/calisti2025_landing):
   data/raw/<sub>/{static.c3d, <trial>.c3d}, data/raw/participant_log.xlsx
@@ -38,7 +39,7 @@ Layout (project root default projects/calisti2025_landing):
                         <trial>_external_loads.xml, <trial>_landing.json}
   models/{Geometry, lenhart2015_calisti[_viz].osim, <sub>_*.osim, <sub>_comak_ik/}
          (*_viz.osim: bodies, joints, markers only, for standard OpenSim 4.6)
-  results/<sub>/<trial>/{ik, comak_ik, comak}
+  results/<sub>/<trial>/{ik, comak_ik, comak, inverse_dynamics}
 
 Example (repository root):
   python3 -u scripts/prep/prep_calisti_landing.py --subject sub14 --trials s14_SLH_f_r_t1
@@ -608,6 +609,71 @@ def comak_tool(osim, model: Path, ik_mot: Path, ext: Path, reserves: Path, out_d
     return c
 
 
+def read_sto(path: Path) -> tuple[list[str], np.ndarray]:
+    lines = path.read_text().splitlines()
+    i = next(k for k, l in enumerate(lines) if l.strip().lower() == "endheader")
+    return lines[i + 1].split("\t"), np.loadtxt(lines[i + 2:], ndmin=2)
+
+
+def run_inverse_dynamics(osim, model: Path, values: Path, ext: Path, out_dir: Path, trial: str,
+                         t0: float, t1: float, cutoff: float) -> Path:
+    """ID on the COMAK coordinates (all model forces excluded): net joint moments for the
+    reserve / moment checks. Setup paths are relative to out_dir."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    sto = f"{trial}_inverse_dynamics.sto"
+    setup = out_dir / f"{trial}_id_setup.xml"
+    setup.write_text(f"""<?xml version="1.0" encoding="UTF-8" ?>
+<OpenSimDocument Version="40000">
+  <InverseDynamicsTool name="{trial}">
+    <results_directory>.</results_directory>
+    <model_file>{rel(model, out_dir)}</model_file>
+    <time_range>{t0:.4f} {t1:.4f}</time_range>
+    <forces_to_exclude>ALL</forces_to_exclude>
+    <external_loads_file>{rel(ext, out_dir)}</external_loads_file>
+    <coordinates_file>{rel(values, out_dir)}</coordinates_file>
+    <lowpass_cutoff_frequency_for_coordinates>{cutoff:g}</lowpass_cutoff_frequency_for_coordinates>
+    <output_gen_force_file>{sto}</output_gen_force_file>
+  </InverseDynamicsTool>
+</OpenSimDocument>
+""", encoding="utf-8")
+    tool = osim.InverseDynamicsTool(str(setup.resolve()))
+    id_model = osim.Model(str(model.resolve()))  # opened before the tool changes folder
+    tool.setModel(id_model)
+    ok = tool.run()
+    del tool, id_model
+    if not ok:
+        raise RuntimeError(f"InverseDynamicsTool failed ({setup})")
+    return out_dir / sto
+
+
+def summarise_comak(comak_dir: Path, trial: str, ic: float) -> dict:
+    """Convergence, reserve use and the most active muscles from the COMAK outputs."""
+    out: dict = {}
+    cols, d = read_sto(comak_dir / f"{trial}_convergence.sto")
+    conv = d[:, cols.index("converged")]
+    it = d[:, cols.index("iterations")]
+    ud = d[:, cols.index("max_udot_error")]
+    out["frames"] = int(len(d))
+    out["converged"] = int(conv.sum())
+    out["iterations_max"] = int(it.max())
+    out["max_udot_error_max"] = round(float(ud.max()), 3)
+    out["not_converged_times"] = [round(float(t), 4) for t in d[conv < 0.5, 0]]
+    cols, a = read_sto(comak_dir / f"{trial}_activations.sto")
+    act = {c: a[:, k] for k, c in enumerate(cols) if k > 0}
+    muscles = {c: v for c, v in act.items() if "reserve" not in c.lower()}
+    top = sorted(muscles.items(), key=lambda kv: -float(kv[1].max()))[:8]
+    out["top_activations"] = {c: {"max": round(float(v.max()), 3),
+                                  "t_after_ic_ms": round(float(a[np.argmax(v), 0] - ic) * 1000, 1)}
+                              for c, v in top}
+    f = comak_dir / f"{trial}_force.sto"
+    if f.exists():
+        cols, fd = read_sto(f)
+        res = {c: float(np.abs(fd[:, k]).max()) for k, c in enumerate(cols)
+               if k > 0 and c not in muscles}
+        out["reserve_max_abs"] = {c: round(v, 2) for c, v in sorted(res.items(), key=lambda kv: -kv[1])[:8]}
+    return out
+
+
 # ---------------------------------------------------------------------------- main
 
 def parse_args() -> argparse.Namespace:
@@ -636,6 +702,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--run-comak-sweep", action="store_true",
                    help="Run the subject COMAK-IK settle + knee-flexion sweep (slow)")
     p.add_argument("--run-comak-ik", action="store_true", help="Run trial COMAK-IK (needs the sweep)")
+    p.add_argument("--run-comak", action="store_true",
+                   help="Run COMAKTool over the analysis window, then inverse dynamics (needs COMAK-IK)")
     return p.parse_args()
 
 
@@ -737,13 +805,36 @@ def main() -> None:
         comak_dir.mkdir(parents=True, exist_ok=True)
         ctool = comak_tool(osim, scaled, cik_dir / f"{trial}_comak_ik.mot", ext, reserves, comak_dir,
                            trial, a0, a1, args.comak_time_step)
-        ctool.printToXML(str(comak_dir / "comak_settings.xml"))
+        comak_xml = comak_dir / "comak_settings.xml"
+        ctool.printToXML(str(comak_xml))
         if args.run_comak_ik:
             if not functions.exists():
                 raise SystemExit(f"{functions} missing: run with --run-comak-sweep first")
             print(f"Running COMAK-IK for {trial}...", flush=True)
             if not osim.COMAKInverseKinematicsTool(str(cik_xml.resolve())).run():
                 raise RuntimeError("COMAK-IK failed")
+        if args.run_comak:
+            cik_mot = cik_dir / f"{trial}_comak_ik.mot"
+            if not cik_mot.exists():
+                raise SystemExit(f"{cik_mot} missing: run with --run-comak-ik first")
+            import time
+
+            print(f"Running COMAKTool for {trial} over [{a0:.3f}, {a1:.3f}] s...", flush=True)
+            t_start = time.time()
+            if not osim.COMAKTool(str(comak_xml.resolve())).run():
+                raise RuntimeError("COMAKTool failed")
+            elapsed = time.time() - t_start
+            id_sto = run_inverse_dynamics(osim, scaled, comak_dir / f"{trial}_values.sto", ext,
+                                          res / "inverse_dynamics", trial, a0, a1, args.cutoff)
+            summ = summarise_comak(comak_dir, trial, summary["ic_time"])
+            summ["runtime_s"] = round(elapsed, 1)
+            summ["inverse_dynamics"] = id_sto.name
+            (comak_dir / f"{trial}_comak_summary.json").write_text(json.dumps(summ, indent=2), encoding="utf-8")
+            print(f"  COMAK: {summ['converged']}/{summ['frames']} frames converged, max {summ['iterations_max']} "
+                  f"iterations, max udot error {summ['max_udot_error_max']}, {elapsed:.0f} s")
+            print(f"  top activations: " + ", ".join(f"{k} {v['max']}" for k, v in summ["top_activations"].items()))
+            if "reserve_max_abs" in summ:
+                print(f"  largest non-muscle actuator forces: {summ['reserve_max_abs']}")
     print("Done.")
 
 
