@@ -843,6 +843,14 @@ def main() -> None:
             print(f"  top activations: " + ", ".join(f"{k} {v['max']}" for k, v in summ["top_activations"].items()))
             if "reserve_max_abs" in summ:
                 print(f"  largest non-muscle actuator forces: {summ['reserve_max_abs']}")
+            ic_arg = f"IC={summary['ic_time']}"
+            try:
+                import matplotlib  # noqa: F401  (not in the container)
+                from plot_comak_results import plot_comak_results
+                plot_comak_results(comak_dir, trial, events=[("IC", summary["ic_time"])])
+            except ImportError:
+                print(f"  matplotlib not available; for review plots run locally:\n"
+                      f"    python scripts/comak/plot_comak_results.py {rel(comak_dir, HERE.parents[1])} --event {ic_arg}")
     print("Done.")
 
 
