@@ -116,3 +116,27 @@ def write_locked_model(model_path: Path, out_path: Path, coords: list[str]) -> N
             cs.get(c).set_locked(True)
     model.finalizeConnections()
     model.printToXML(str(out_path))
+
+
+def write_visual_model(model_path: Path, out_path: Path, name_suffix: str = "_viz") -> None:
+    """Plain-OpenSim copy for visualisation: bodies, joints, markers and bone meshes only.
+
+    Empties the ForceSet (muscles, Blankevoort ligaments, Smith2018 contact forces,
+    springs), ContactGeometrySet (Smith2018 contact meshes), ConstraintSet, ProbeSet
+    and ControllerSet, so the model opens in a standard OpenSim 4.6 install without
+    osimJam. Done on the XML, so it also needs no plugin to run. Cartilage STLs stay as
+    ordinary display meshes on their bodies. Coordinates are left as in the source.
+    """
+    import xml.etree.ElementTree as ET
+
+    tree = ET.parse(model_path)
+    model = tree.getroot().find("Model")
+    for set_name in ("ForceSet", "ContactGeometrySet", "ConstraintSet", "ProbeSet", "ControllerSet"):
+        s = model.find(set_name)
+        if s is not None and s.find("objects") is not None:
+            s.find("objects").clear()
+    comps = model.find("components")
+    if comps is not None:
+        comps.clear()
+    model.set("name", model.get("name", "model") + name_suffix)
+    tree.write(out_path, encoding="UTF-8", xml_declaration=True)

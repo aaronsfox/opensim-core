@@ -36,7 +36,8 @@ Layout (project root default projects/calisti2025_landing):
   data/raw/<sub>/{static.c3d, <trial>.c3d}, data/raw/participant_log.xlsx
   data/processed/<sub>/{static.trc, <trial>.trc, <trial>_grf.mot,
                         <trial>_external_loads.xml, <trial>_landing.json}
-  models/{Geometry, lenhart2015_calisti.osim, <sub>_*.osim, <sub>_comak_ik/}
+  models/{Geometry, lenhart2015_calisti[_viz].osim, <sub>_*.osim, <sub>_comak_ik/}
+         (*_viz.osim: bodies, joints, markers only, for standard OpenSim 4.6)
   results/<sub>/<trial>/{ik, comak_ik, comak}
 
 Example (repository root):
@@ -633,6 +634,9 @@ def main() -> None:
         print("Contact mesh scale factors: " + ", ".join(f"{k} {np.round(v, 3).tolist()}" for k, v in sf.items()))
         model_joint_centre_check(marker_model)
         model_joint_centre_check(scaled)
+    # Plain OpenSim 4.6 copies (no muscles/ligaments/contact) for viewing in the GUI.
+    mp.write_visual_model(marker_model, models / "lenhart2015_calisti_viz.osim")
+    mp.write_visual_model(scaled, models / f"{sub}_lenhart2015_scaled_viz.osim")
     locked = models / f"{sub}_lenhart2015_scaled_ik_locked.osim"
     mp.write_locked_model(scaled, locked, mp.KNEE_SECONDARY_R + mp.FOOT_LOCKED + mp.LEFT_PATELLA)
     comak_ik_model = models / f"{sub}_lenhart2015_scaled_comak_ik.osim"
