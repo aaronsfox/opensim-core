@@ -91,3 +91,14 @@ ipopt.opt
 
 # OpenSim-JAM resources (sparse checkout via scripts/comak/fetch_jam_resources.sh)
 external/jam-resources/
+
+# Run outputs (HPC): Slurm logs, Moco/COMAK results, trained contact surrogates
+logs/
+results/
+surrogates/
+scripts/jam_moco/sample_tfj_surrogate.json
+
+# Apptainer images and build cache
+*.sif
+.apptainer_cache/
+.apptainer_tmp/

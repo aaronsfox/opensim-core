@@ -200,7 +200,9 @@ def verify_surrogate_contact() -> None:
     ])
     Y = synthetic_articular_contact(X)
     payload = train_tanh_mlp_surrogate(X, Y)
-    out_path = Path(__file__).resolve().parent / "sample_tfj_surrogate.json"
+    # Synthetic test surrogate: write to the temp folder, not into the repository.
+    import tempfile
+    out_path = Path(tempfile.gettempdir()) / "sample_tfj_surrogate.json"
     out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     print(f"  Exported C++-compatible surrogate JSON: {out_path}")
     print("  [PASS] Surrogate export verified.\n")
