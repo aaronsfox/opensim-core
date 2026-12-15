@@ -275,11 +275,65 @@ def write_scale_setup(models_dir: Path, marker_model: Path, static_trc: Path, t0
 
 # ---------------------------------------------------------------------------- data
 
-def participant_info(log_path: Path, sub: str) -> dict:
-    import openpyxl
+def read_xlsx_rows(path: Path) -> list[list]:
+    """Rows of the first worksheet of an .xlsx (cached values), standard library only.
 
-    ws = openpyxl.load_workbook(log_path, data_only=True, read_only=True).worksheets[0]
-    for row in ws.iter_rows(values_only=True):
+    The container has no openpyxl; an .xlsx is a zip of XML parts. Numbers come back
+    as int/float, text as str, empty cells as None.
+    """
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+          "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships"}
+    with zipfile.ZipFile(path) as z:
+        shared = []
+        if "xl/sharedStrings.xml" in z.namelist():
+            for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall("m:si", ns):
+                shared.append("".join(t.text or "" for t in si.iter(f"{{{ns['m']}}}t")))
+        wb = ET.fromstring(z.read("xl/workbook.xml"))
+        rid = wb.find("m:sheets/m:sheet", ns).get(f"{{{ns['r']}}}id")
+        rels = ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))
+        target = next(r.get("Target") for r in rels if r.get("Id") == rid)
+        target = target.lstrip("/") if target.startswith("/") else "xl/" + target
+        sheet = ET.fromstring(z.read(target))
+
+    def col_index(ref: str) -> int:
+        n = 0
+        for ch in ref:
+            if not ch.isalpha():
+                break
+            n = n * 26 + ord(ch.upper()) - 64
+        return n - 1
+
+    rows = []
+    for row in sheet.iter(f"{{{ns['m']}}}row"):
+        vals: dict[int, object] = {}
+        for c in row.findall("m:c", ns):
+            t, v = c.get("t"), c.find("m:v", ns)
+            if t == "s" and v is not None:
+                val = shared[int(v.text)]
+            elif t == "inlineStr":
+                val = "".join(x.text or "" for x in c.iter(f"{{{ns['m']}}}t"))
+            elif v is None or v.text is None:
+                val = None
+            elif t in ("str", "e"):
+                val = v.text
+            elif t == "b":
+                val = v.text == "1"
+            else:
+                f = float(v.text)
+                val = int(f) if f.is_integer() else f
+            vals[col_index(c.get("r"))] = val
+        r = int(row.get("r", len(rows) + 1)) - 1  # keep empty rows (absent from the XML)
+        rows.extend([] for _ in range(r - len(rows)))
+        rows.append([vals.get(i) for i in range(max(vals) + 1)] if vals else [])
+    return rows
+
+
+def participant_info(log_path: Path, sub: str) -> dict:
+    for row in read_xlsx_rows(log_path):
+        row = row + [None] * max(0, 16 - len(row))
         if row and isinstance(row[0], str) and row[0].strip().lower() == sub.lower():
             return {"group": {1: "ACL", 2: "control"}.get(row[1], row[1]),
                     "sex": {1: "female", 2: "male"}.get(row[2], row[2]), "age": row[3],
