@@ -597,7 +597,7 @@ def comak_ik_tool(osim, model: Path, functions: Path, trc: Path, out_dir: Path, 
 
 
 def comak_tool(osim, model: Path, ik_mot: Path, ext: Path, reserves: Path, out_dir: Path, trial: str,
-               t0: float, t1: float, dt: float):
+               t0: float, t1: float, dt: float, lowpass: float):
     from run_comak_walking import build_comak
 
     r = lambda q: PurePosixPath(rel(q, out_dir))  # noqa: E731
@@ -605,7 +605,10 @@ def comak_tool(osim, model: Path, ik_mot: Path, ext: Path, reserves: Path, out_d
     c.set_results_prefix(trial)
     c.set_settle_sim_results_prefix(f"{trial}_settle_sim")
     c.set_time_step(dt)
-    c.set_lowpass_filter_frequency(-1)  # markers already filtered at --cutoff before IK
+    # COMAK differentiates the IK twice; unfiltered IK jitter gave 1e5 deg/s^2 ankle
+    # accelerations and no frame converged on the sub14 landing. Filtering the IK at
+    # the marker/GRF cutoff (15 Hz) converged in 3-4 iterations.
+    c.set_lowpass_filter_frequency(lowpass)
     return c
 
 
@@ -697,6 +700,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--order", type=int, default=3, help="Butterworth order (applied forwards+backwards)")
     p.add_argument("--max-gap-frames", type=int, default=10, help="Longest marker gap to fill (frames)")
     p.add_argument("--comak-time-step", type=float, default=0.004, help="COMAKTool time step (s)")
+    p.add_argument("--comak-lowpass", type=float, default=15.0,
+                   help="COMAKTool low-pass of the IK coordinates (Hz; -1 = off, which fails on landings)")
     p.add_argument("--skip-scale", action="store_true", help="Reuse the existing scaled model")
     p.add_argument("--skip-ik", action="store_true", help="Do not run standard IK")
     p.add_argument("--run-comak-sweep", action="store_true",
@@ -804,7 +809,7 @@ def main() -> None:
         comak_dir = res / "comak"
         comak_dir.mkdir(parents=True, exist_ok=True)
         ctool = comak_tool(osim, scaled, cik_dir / f"{trial}_comak_ik.mot", ext, reserves, comak_dir,
-                           trial, a0, a1, args.comak_time_step)
+                           trial, a0, a1, args.comak_time_step, args.comak_lowpass)
         comak_xml = comak_dir / "comak_settings.xml"
         ctool.printToXML(str(comak_xml))
         if args.run_comak_ik:
