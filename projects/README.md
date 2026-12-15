@@ -47,3 +47,30 @@ Run scripts from the repository root and pass project paths explicitly, e.g.
   right dominant): `s14_SLH_r_t1` (non-fatigued) / `s14_SLH_f_r_t1`.
 - Suggested raw layout: `data/raw/<sub>/` with the static and selected trials,
   plus `data/raw/participant_log.xlsx`.
+
+#### Data prep (`scripts/prep/prep_calisti_landing.py`)
+
+Needs the jam-resources Lenhart model
+(`bash scripts/comak/fetch_jam_resources.sh`). From the repository root:
+
+```
+python3 -u scripts/prep/prep_calisti_landing.py --subject sub14 --trials s14_SLH_f_r_t1
+python3 -u scripts/prep/prep_calisti_landing.py --subject sub14 --skip-scale --run-comak-sweep   # once per subject, slow
+python3 -u scripts/prep/prep_calisti_landing.py --subject sub14 --skip-scale --trials s14_SLH_f_r_t1 --run-comak-ik
+```
+
+- Scaling: Calisti marker set on the full-body Lenhart model plus virtual
+  joint centres (Harrington HJC, epicondyle/malleolus midpoints). Femur and
+  tibia scale by joint-centre lengths, and the articulating knee bodies share
+  their mean factor so the cartilage stays congruent. Cartilage meshes scale
+  with their bones.
+- Landing window: IC = first sustained plate-1 vertical force > 20 N.
+  Analysis window [IC - 50 ms, IC + 100 ms] (peak vGRF about 45 ms, peak ACL
+  load in the first 30-70 ms). TRC, GRF and IK cover the analysis window
+  padded by 100 ms each side. Markers and GRF use the same 15 Hz low-pass
+  filter.
+- Outputs: `data/processed/<sub>/` (TRC, GRF .mot, ExternalLoads,
+  `<trial>_landing.json` with the windows and GRF summary);
+  `models/<sub>_lenhart2015_scaled*.osim`, `models/<sub>_comak_ik/` (sweep
+  settings and functions); `results/<sub>/<trial>/{ik, comak_ik, comak}`
+  (standard IK result, COMAK-IK and COMAKTool settings).

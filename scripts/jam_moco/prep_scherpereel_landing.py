@@ -1090,7 +1090,8 @@ def _connect_mesh_scale_frames(model: Any) -> None:
         current = socket.getConnecteePath()
         if current != body_path:
             print(f"  Contact mesh '{mesh.getName()}': scale_frame {current} -> {body_path}")
-            socket.setConnecteePath(body_path)
+            # connect(): finalizeConnections() would restore a bare path edit.
+            socket.connect(mesh.getFrame().findBaseFrame())
             changed = True
     if changed:
         model.finalizeConnections()
