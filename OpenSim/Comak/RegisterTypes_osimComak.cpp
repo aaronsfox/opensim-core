@@ -4,6 +4,9 @@
 #include "COMAKSettingsSet.h"
 #include "COMAKTool.h"
 #include "ForsimTool.h"
+#include "JointMechanicsSettings.h"
+#include "JointMechanicsSettingsSet.h"
+#include "JointMechanicsTool.h"
 
 #include <OpenSim/Common/Logger.h>
 #include <OpenSim/Common/Object.h>
@@ -22,6 +25,9 @@ OSIMCOMAK_API void RegisterTypes_osimComak() {
         Object::registerType(COMAKTool());
         Object::registerType(COMAKInverseKinematicsTool());
         Object::registerType(ForsimTool());
+        Object::registerType(JointMechanicsFrameTransform());
+        Object::registerType(JointMechanicsFrameTransformSet());
+        Object::registerType(JointMechanicsTool());
     } catch (const std::exception& e) {
         log_error("Error registering OpenSim Comak types: {}", e.what());
     }

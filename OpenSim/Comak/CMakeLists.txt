@@ -2,7 +2,8 @@
 # (opensim-jam-org/opensim-core, OpenSim/JAM; Apache-2.0, Colin Smith).
 # Separate from osimJam because these tools need osimTools, and osimTools
 # already links osimJam (folding them into osimJam would create a cycle).
-# JointMechanicsTool is not ported yet: it needs HDF5 and the VTP adapter.
+# JointMechanicsTool writes .sto tables and .vtp files; its upstream HDF5
+# output is not built (no HDF5 dependency).
 file(GLOB INCLUDES *.h)
 file(GLOB SOURCES *.cpp)
 

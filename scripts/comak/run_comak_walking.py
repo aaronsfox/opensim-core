@@ -11,6 +11,8 @@ opensim.COMAKTool):
    in quasi-static equilibrium, external loads applied, reserves on the
    joints without muscles.
 3. InverseDynamicsTool on the COMAK kinematics (optional).
+4. JointMechanicsTool on the COMAK states: ligament, contact and muscle
+   outputs as .sto tables in joint-mechanics/ (optional .vtp files).
 
 The settings match the MATLAB example exactly (only the time window and
 output folder are options), so the results can be compared with OpenSim-JAM
@@ -179,6 +181,40 @@ def build_comak(osim, model_file: Path, ik_mot: Path, ext_loads: Path,
     return comak
 
 
+def build_joint_mechanics(osim, model_file: Path, states_sto: Path, out_dir: Path,
+                          basename: str, start: float = -1, stop: float = -1,
+                          write_vtp: bool = False):
+    """JointMechanicsTool on COMAK states, as in exampleWalking.m but with .sto
+    tables (<basename>_ligaments/_contacts/_muscles/_coordinates.sto) in place
+    of the .h5 file and no cycle normalisation."""
+    jm = osim.JointMechanicsTool()
+    jm.set_model_file(str(model_file))
+    jm.set_input_states_file(str(states_sto))
+    jm.set_use_muscle_physiology(False)
+    jm.set_results_file_basename(basename)
+    jm.set_results_directory(str(out_dir))
+    jm.set_start_time(start)
+    jm.set_stop_time(stop)
+    jm.set_resample_step_size(-1)
+    jm.set_normalize_to_cycle(False)
+    jm.set_lowpass_filter_frequency(-1)
+    jm.set_print_processed_kinematics(False)
+    for prop, value in (("contacts", "all"), ("contact_outputs", "all"),
+                        ("contact_mesh_properties", "none"), ("ligaments", "all"),
+                        ("ligament_outputs", "all"), ("muscles", "all"),
+                        ("muscle_outputs", "all"), ("attached_geometry_bodies", "none")):
+        getattr(jm, f"set_{prop}")(0, value)
+    jm.set_output_orientation_frame("ground")
+    jm.set_output_position_frame("ground")
+    jm.set_write_vtp_files(write_vtp)
+    jm.set_vtp_file_format("binary")
+    jm.set_write_sto_files(True)
+    jm.set_write_h5_file(False)
+    jm.set_write_transforms_file(False)
+    jm.set_use_visualizer(False)
+    return jm
+
+
 def run_inverse_dynamics(osim, model_file: Path, ext_loads: Path,
                          values_sto: Path, id_dir: Path, start: float, stop: float):
     id_tool = osim.InverseDynamicsTool()
@@ -208,6 +244,9 @@ def parse_args() -> argparse.Namespace:
                    help="Reuse an existing COMAK-IK result in --output-dir.")
     p.add_argument("--skip-comak", action="store_true")
     p.add_argument("--skip-id", action="store_true")
+    p.add_argument("--skip-joint-mechanics", action="store_true")
+    p.add_argument("--write-vtp", action="store_true",
+                   help="JointMechanicsTool also writes .vtp contact/ligament files (large).")
     return p.parse_args()
 
 
@@ -228,8 +267,9 @@ def main() -> None:
     out = args.output_dir.resolve()
     ik_dir, comak_dir, id_dir = (out / "comak-inverse-kinematics", out / "comak",
                                  out / "inverse-dynamics")
+    jm_dir = out / "joint-mechanics"
     inputs = out / "inputs"
-    for d in (ik_dir, comak_dir, id_dir, inputs):
+    for d in (ik_dir, comak_dir, id_dir, jm_dir, inputs):
         d.mkdir(parents=True, exist_ok=True)
     osim.Logger.setLevelString("Info")
 
@@ -259,6 +299,15 @@ def main() -> None:
             run_inverse_dynamics(osim, model_file, ext_loads, values, id_dir,
                                  args.start_time, args.stop_time)
             print(f"Inverse dynamics -> {id_dir}", flush=True)
+
+    states = comak_dir / "walking_states.sto"
+    if not args.skip_joint_mechanics and states.exists():
+        jm = build_joint_mechanics(osim, model_file, states, jm_dir, "walking",
+                                   write_vtp=args.write_vtp)
+        jm.printToXML(str(inputs / "joint_mechanics_settings.xml"))
+        if not jm.run():
+            raise RuntimeError("JointMechanicsTool failed")
+        print(f"Joint mechanics -> {jm_dir}", flush=True)
     print(f"Done: {out}", flush=True)
 
 

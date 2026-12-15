@@ -31,7 +31,8 @@ Per landing trial (plate 1 for SLH):
   8. COMAK-IK settings (constrained IK with the subject's sweep functions) and
      COMAKTool settings over the analysis window; run COMAK-IK with
      --run-comak-ik (needs the sweep) and COMAKTool + inverse dynamics with
-     --run-comak (needs COMAK-IK; summary in comak/<trial>_comak_summary.json).
+     --run-comak (needs COMAK-IK; summary in comak/<trial>_comak_summary.json;
+                 then inverse dynamics and JointMechanicsTool -> joint_mechanics/).
 
 Layout (project root default projects/calisti2025_landing):
   data/raw/<sub>/{static.c3d, <trial>.c3d}, data/raw/participant_log.xlsx
@@ -654,6 +655,24 @@ def run_inverse_dynamics(osim, model: Path, values: Path, ext: Path, out_dir: Pa
     return out_dir / sto
 
 
+def run_joint_mechanics(osim, model: Path, states: Path, out_dir: Path, trial: str,
+                        write_vtp: bool) -> Path:
+    """JointMechanicsTool on the COMAK states: <trial>_ligaments.sto, _contacts.sto,
+    _muscles.sto, _coordinates.sto (and .vtp files with --write-vtp)."""
+    from run_comak_walking import build_joint_mechanics
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    jm = build_joint_mechanics(osim, PurePosixPath(rel(model, out_dir)),
+                               PurePosixPath(rel(states, out_dir)), PurePosixPath("."),
+                               trial, write_vtp=write_vtp)
+    xml = out_dir / "joint_mechanics_settings.xml"
+    jm.printToXML(str(xml))
+    del jm
+    if not osim.JointMechanicsTool(str(xml.resolve())).run():
+        raise RuntimeError("JointMechanicsTool failed")
+    return xml
+
+
 def summarise_comak(comak_dir: Path, trial: str, ic: float) -> dict:
     """Convergence, reserve use and the most active muscles from the COMAK outputs."""
     out: dict = {}
@@ -717,6 +736,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--run-comak-ik", action="store_true", help="Run trial COMAK-IK (needs the sweep)")
     p.add_argument("--run-comak", action="store_true",
                    help="Run COMAKTool over the analysis window, then inverse dynamics (needs COMAK-IK)")
+    p.add_argument("--skip-joint-mechanics", action="store_true",
+                   help="with --run-comak: do not run JointMechanicsTool on the COMAK states")
+    p.add_argument("--write-vtp", action="store_true",
+                   help="JointMechanicsTool also writes .vtp contact/ligament files (large)")
     return p.parse_args()
 
 
@@ -848,6 +871,10 @@ def main() -> None:
             print(f"  top activations: " + ", ".join(f"{k} {v['max']}" for k, v in summ["top_activations"].items()))
             if "reserve_max_abs" in summ:
                 print(f"  largest non-muscle actuator forces: {summ['reserve_max_abs']}")
+            if not args.skip_joint_mechanics:
+                jm_xml = run_joint_mechanics(osim, scaled, comak_dir / f"{trial}_states.sto",
+                                             res / "joint_mechanics", trial, args.write_vtp)
+                print(f"  joint mechanics: {jm_xml.parent}")
             ic_arg = f"IC={summary['ic_time']}"
             try:
                 import matplotlib  # noqa: F401  (not in the container)

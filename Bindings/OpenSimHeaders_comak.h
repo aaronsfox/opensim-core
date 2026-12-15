@@ -9,5 +9,8 @@
 #include <OpenSim/Comak/COMAKInverseKinematicsTool.h>
 #include <OpenSim/Comak/COMAKTool.h>
 #include <OpenSim/Comak/ForsimTool.h>
+#include <OpenSim/Comak/JointMechanicsSettings.h>
+#include <OpenSim/Comak/JointMechanicsSettingsSet.h>
+#include <OpenSim/Comak/JointMechanicsTool.h>
 
 #endif // OPENSIM_OPENSIM_HEADERS_COMAK_H_

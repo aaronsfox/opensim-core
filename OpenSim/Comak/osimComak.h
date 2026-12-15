@@ -8,5 +8,8 @@
 #include "COMAKSettingsSet.h"
 #include "COMAKTool.h"
 #include "ForsimTool.h"
+#include "JointMechanicsSettings.h"
+#include "JointMechanicsSettingsSet.h"
+#include "JointMechanicsTool.h"
 
 #endif // OPENSIM_OSIM_COMAK_H_

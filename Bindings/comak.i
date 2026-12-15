@@ -9,3 +9,8 @@
 %include <OpenSim/Comak/COMAKInverseKinematicsTool.h>
 %include <OpenSim/Comak/COMAKTool.h>
 %include <OpenSim/Comak/ForsimTool.h>
+
+%include <OpenSim/Comak/JointMechanicsSettings.h>
+%template(SetJointMechanicsFrameTransforms) OpenSim::Set<OpenSim::JointMechanicsFrameTransform, OpenSim::Object>;
+%include <OpenSim/Comak/JointMechanicsSettingsSet.h>
+%include <OpenSim/Comak/JointMechanicsTool.h>

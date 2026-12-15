@@ -30,6 +30,7 @@
 #include <OpenSim/Tools/IKTaskSet.h>
 #include <OpenSim/Tools/IKMarkerTask.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -333,6 +334,51 @@ void testWalking(const std::string& jamResources, const std::string& dir) {
             {"_activations.sto", "_values.sto", "_states.sto", "_force.sto"}) {
         check(fileExists(comakDir + "/walking" + suffix),
                 "COMAK wrote walking" + suffix);
+    }
+
+    // JointMechanicsTool on the COMAK states: ligament and contact tables.
+    const std::string jmDir = dir + "/joint-mechanics";
+    IO::makeDir(jmDir);
+    JointMechanicsTool jm;
+    jm.set_model_file(modelFile);
+    jm.set_input_states_file(comakDir + "/walking_states.sto");
+    jm.set_use_muscle_physiology(false);
+    jm.set_results_file_basename("walking");
+    jm.set_results_directory(jmDir);
+    jm.set_start_time(-1);
+    jm.set_stop_time(-1);
+    jm.set_normalize_to_cycle(false);
+    jm.set_contacts(0, "all");
+    jm.set_contact_outputs(0, "all");
+    jm.set_ligaments(0, "all");
+    jm.set_ligament_outputs(0, "all");
+    jm.set_muscles(0, "none");
+    jm.set_attached_geometry_bodies(0, "none");
+    jm.set_write_vtp_files(false);
+    jm.set_write_h5_file(false);
+    jm.print(dir + "/joint_mechanics_settings.xml");
+    check(jm.run(), "JointMechanicsTool::run()");
+    const std::string ligFile = jmDir + "/walking_ligaments.sto";
+    const std::string cntFile = jmDir + "/walking_contacts.sto";
+    check(fileExists(ligFile), "JointMechanicsTool wrote walking_ligaments.sto");
+    check(fileExists(cntFile), "JointMechanicsTool wrote walking_contacts.sto");
+    if (fileExists(cntFile)) {
+        TimeSeriesTable cnt(cntFile);
+        const auto& labels = cnt.getColumnLabels();
+        const std::string col = "tf_contact.casting_total_contact_force_y";
+        const bool has = std::find(labels.begin(), labels.end(), col) !=
+                         labels.end();
+        check(has, "contacts table has " + col);
+        if (has) {
+            const auto f = cnt.getDependentColumn(col);
+            double peak = 0;
+            for (int i = 0; i < f.size(); ++i)
+                peak = std::max(peak, std::abs(f[i]));
+            // Stance tibiofemoral contact is ~1-4 BW (61 kg model).
+            check(peak > 300 && peak < 5000,
+                    "tibiofemoral contact force peak in range (" +
+                            std::to_string(peak) + " N)");
+        }
     }
 }
 
