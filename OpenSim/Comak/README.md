@@ -42,6 +42,6 @@ Changes from upstream:
 `Test/testComakWalking.cpp` reproduces the OpenSim-JAM walking example
 (`jam-resources/matlab/example/Walking/Walking/exampleWalking.m`). The data are
 in <https://github.com/opensim-jam-org/jam-resources> (Apache-2.0), fetched by
-`scripts/comak/fetch_jam_resources.sh` and passed with `JAM_RESOURCES_DIR`.
+`scripts/comak/fetch_jam_resources.sh` (into `projects/comak_walking/data/jam-resources`) and passed with `JAM_RESOURCES_DIR`.
 Without it only the settings round-trip part runs. The same run through the
 Python bindings is `scripts/comak/run_comak_walking.py`.

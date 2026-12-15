@@ -89,8 +89,9 @@ data/
 opensim.log
 ipopt.opt
 
-# OpenSim-JAM resources (sparse checkout via scripts/comak/fetch_jam_resources.sh)
-external/jam-resources/
+# Project data, models and results (see projects/README.md); only the README is tracked
+projects/*
+!projects/README.md
 
 # Run outputs (HPC): Slurm logs, Moco/COMAK results, trained contact surrogates
 logs/

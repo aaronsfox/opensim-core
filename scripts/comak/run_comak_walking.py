@@ -16,12 +16,12 @@ The settings match the MATLAB example exactly (only the time window and
 output folder are options), so the results can be compared with OpenSim-JAM
 release outputs and later with the Moco COMAK replica.
 
-Data: bash scripts/comak/fetch_jam_resources.sh (external/jam-resources).
+Data: bash scripts/comak/fetch_jam_resources.sh (projects/comak_walking/data/jam-resources).
 
 Example (container on HPC, from the repository root bound at /work):
   python3 -u scripts/comak/run_comak_walking.py \
-      --jam-resources external/jam-resources --stop-time 2.36 \
-      --output-dir results/comak_walking
+      --jam-resources projects/comak_walking/data/jam-resources --stop-time 2.36 \
+      --output-dir projects/comak_walking/results
 """
 
 from __future__ import annotations
@@ -199,8 +199,8 @@ def run_inverse_dynamics(osim, model_file: Path, ext_loads: Path,
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--jam-resources", type=Path, default=Path("external/jam-resources"))
-    p.add_argument("--output-dir", type=Path, default=Path("results/comak_walking"))
+    p.add_argument("--jam-resources", type=Path, default=Path("projects/comak_walking/data/jam-resources"))
+    p.add_argument("--output-dir", type=Path, default=Path("projects/comak_walking/results"))
     p.add_argument("--start-time", type=float, default=1.16)
     p.add_argument("--stop-time", type=float, default=2.36,
                    help="COMAK stop time (example: 2.36 s; use e.g. 1.26 for a 10-frame smoke test).")

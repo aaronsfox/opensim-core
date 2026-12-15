@@ -1,0 +1,49 @@
+# projects/
+
+Working area for datasets, subject models, trained surrogates, results and
+logs. Everything here except this README is git-ignored: it lives on the HPC
+(or your machine) only. Code, configs that should be shared and the C++ tools
+stay in `scripts/` and `OpenSim/`.
+
+One folder per project (a dataset + the question asked of it):
+
+```
+projects/
+  <project>/
+    README.md          what the project is, data source + licence, how it was set up
+    data/
+      raw/             original files as downloaded (never edited)
+      processed/       TRC/MOT/ExternalLoads made by the prep scripts
+    models/            generic + scaled models, constrained (COMAK-IK) models
+    surrogates/        contact surrogates trained for this project's models
+    results/           COMAK / Moco outputs, one subfolder per run
+    logs/              optional: Slurm logs for this project
+```
+
+Run scripts from the repository root and pass project paths explicitly, e.g.
+`--output-dir projects/<project>/results/<run>`. Slurm writes its own logs to
+`logs/` at the root unless you submit with `--output`/`--error`.
+
+## Current projects
+
+| Project | Data | Licence | Purpose |
+|---|---|---|---|
+| `comak_walking` | [jam-resources](https://github.com/opensim-jam-org/jam-resources) Lenhart 2015 model, `overground_17` walking (`bash scripts/comak/fetch_jam_resources.sh`) | Apache-2.0 | COMAK reference run of the OpenSim-JAM walking example (`scripts/comak/run_comak_walking.py`) |
+| `calisti2025_landing` | Calisti et al. 2025, *Sci Data* 12:1645, [figshare 10.6084/m9.figshare.28890545](https://doi.org/10.6084/m9.figshare.28890545) | CC BY 4.0 (cite the paper) | Single-leg landings (SLH etc.) with the full-body Lenhart model: COMAK reference, then Moco |
+
+### calisti2025_landing notes
+
+- 43 participants (21 ACL, 22 control), six jump-landing tasks, non-fatigued
+  and fatigued. Vicon 250 Hz, two force plates at 1000 Hz (plate 1 AMTI,
+  plate 2 Kistler), 59 markers: Plug-in Gait full body plus medial knee and
+  ankle, greater trochanter, iliac crest and 4-marker thigh/shank clusters.
+- C3D: Z up, mm; Vicon force channels `Force.Fx1..Mz2` (vertical force
+  negative). Rotate to OpenSim Y-up in prep.
+- File names: `sNN_<task>[_f]_<r|l>_t<k>.c3d` (`f` = fatigued); static trial
+  per participant. Participant details in `participant_log.xlsx` (mass,
+  height, leg length, dominance, group).
+- Start with controls (healthy knee, matching the Lenhart model) landing on
+  the right leg (Lenhart's muscled leg), e.g. `sub14` (female, 1.58 m, 51 kg,
+  right dominant): `s14_SLH_r_t1` (non-fatigued) / `s14_SLH_f_r_t1`.
+- Suggested raw layout: `data/raw/<sub>/` with the static and selected trials,
+  plus `data/raw/participant_log.xlsx`.

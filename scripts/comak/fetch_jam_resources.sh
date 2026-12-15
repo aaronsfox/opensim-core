@@ -5,11 +5,11 @@
 #
 # Usage (from the repository root):
 #   bash scripts/comak/fetch_jam_resources.sh [DEST]
-# DEST defaults to external/jam-resources (git-ignored). Pinned to a commit so
+# DEST defaults to projects/comak_walking/data/jam-resources (projects/ is git-ignored). Pinned to a commit so
 # the reference results stay comparable.
 set -euo pipefail
 
-DEST="${1:-external/jam-resources}"
+DEST="${1:-projects/comak_walking/data/jam-resources}"
 REPO="https://github.com/opensim-jam-org/jam-resources.git"
 COMMIT="73306a0f8dce2e31fea2095a27dd449bcd14d9b7"
 
