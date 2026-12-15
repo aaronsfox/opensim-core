@@ -699,7 +699,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--cutoff", type=float, default=15.0, help="Marker and GRF low-pass cutoff (Hz)")
     p.add_argument("--order", type=int, default=3, help="Butterworth order (applied forwards+backwards)")
     p.add_argument("--max-gap-frames", type=int, default=10, help="Longest marker gap to fill (frames)")
-    p.add_argument("--comak-time-step", type=float, default=0.004, help="COMAKTool time step (s)")
+    # 2 ms: on the sub14 landing every frame through the vGRF peak kept a solution
+    # (max udot error <= 40); at 4 ms the patellar solve fell back to the previous
+    # frame after IC + 60 ms.
+    p.add_argument("--comak-time-step", type=float, default=0.002, help="COMAKTool time step (s)")
     p.add_argument("--comak-lowpass", type=float, default=15.0,
                    help="COMAKTool low-pass of the IK coordinates (Hz; -1 = off, which fails on landings)")
     p.add_argument("--skip-scale", action="store_true", help="Reuse the existing scaled model")
