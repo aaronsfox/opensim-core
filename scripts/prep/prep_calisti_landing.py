@@ -588,6 +588,11 @@ def comak_ik_tool(osim, model: Path, functions: Path, trc: Path, out_dir: Path, 
     ik = build_comak_ik(osim, PurePosixPath(rel(model, out_dir)), PurePosixPath(rel(trc, out_dir)),
                         PurePosixPath("."), t0, t1)
     ik.set_results_prefix(trial)
+    # Hard secondary coupling. The walking example's soft weight (100) let the
+    # solver stall and then jump on the landing (13 deg ankle step in 4 ms,
+    # staircase knee/hip, 2-5 deg off standard IK); hard constraints track
+    # standard IK within 1 deg with lower marker error (17.4 vs 19.2 mm RMS).
+    ik.set_ik_constraint_weight(float("inf"))
     ik.set_perform_secondary_constraint_sim(False)
     ik.set_secondary_constraint_function_file(rel(functions, out_dir))
     ik.set_constrained_model_file("comak_ik_constrained_model.osim")
