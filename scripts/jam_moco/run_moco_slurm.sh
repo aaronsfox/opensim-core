@@ -19,15 +19,12 @@ mkdir -p logs
 STUDY="${STUDY:-landing_acl}"
 # Landing stage: "calibration", "predictive" (array task -> one ACL weight) or "summarize"
 STAGE="${STAGE:-calibration}"
-# For landing_acl: "torque" (welds PFJ, faster smoke test) or "muscle" (full DGF + PFJ)
-ACTUATION="${ACTUATION:-torque}"
 # Set GROUND_CONTACT=1 for predictive SmoothSphereHalfSpaceForce (zero pelvis residuals) + MocoContactTrackingGoal
 GROUND_CONTACT="${GROUND_CONTACT:-1}"
 # Stage 1 GRF contact-tracking weight (Stage 2 uses this x --minimized-contact-scale)
 CONTACT_WEIGHT="${CONTACT_WEIGHT:-5e-3}"
 EXTERNAL_LOADS="${EXTERNAL_LOADS:-/work/data/scherpereel_ab05/jump_1_external_loads.xml}"
-# Kinematics reference / initial guess. Use the output of settle_knee_guess.py
-# (e.g. /work/data/scherpereel_ab05/jump_1_ik_settled.sto) to start from a settled knee.
+# Kinematics reference / initial guess.
 STATES_REF="${STATES_REF:-/work/data/scherpereel_ab05/jump_1_ik.sto}"
 SIF_IMAGE="${SIF_IMAGE:-${PWD}/opensim_jam_moco.sif}"
 # Optional: directory containing licensed libcoinhsl.so for IPOPT ma57
@@ -53,19 +50,18 @@ if [[ -n "${HSL_DIR}" && -d "${HSL_DIR}" ]]; then
 fi
 
 if [[ "${STUDY}" == "landing_acl" ]]; then
-    OUT_TAG="${ACTUATION}"
+    OUT_TAG="muscle"
     if [[ "${GROUND_CONTACT}" == "1" ]]; then
-        OUT_TAG="${ACTUATION}_contact"
+        OUT_TAG="muscle_contact"
     fi
     OUT_DIR="${OUT_DIR:-/work/results/landing_acl_${OUT_TAG}}"
-    echo "Running landing_acl stage=${STAGE} (actuation=${ACTUATION}, ground_contact=${GROUND_CONTACT}," \
+    echo "Running landing_acl stage=${STAGE} (muscle driven, ground_contact=${GROUND_CONTACT}," \
          "contact_weight=${CONTACT_WEIGHT}) threads=${THREADS} -> ${OUT_DIR}"
 
     LANDING_ARGS=(--stage "${STAGE}" --output-dir "${OUT_DIR}")
     if [[ "${STAGE}" != "summarize" ]]; then
         LANDING_ARGS+=(
             --model /work/data/scherpereel_ab05/lenhart2015_AB05_scaled.osim
-            --actuation "${ACTUATION}"
             --lock-upper-limb
             --surrogate tf_contact=/work/surrogates/tfj_surrogate.json
             --passive-bounds-json /work/scripts/jam_moco/configs/lenhart2015_tfj_bounds.json
@@ -81,12 +77,10 @@ if [[ "${STUDY}" == "landing_acl" ]]; then
         if [[ "${GROUND_CONTACT}" == "1" ]]; then
             LANDING_ARGS+=(--ground-contact)
         fi
-        if [[ "${ACTUATION}" == "muscle" ]]; then
-            LANDING_ARGS+=(
-                --surrogate pf_contact=/work/surrogates/pfj_surrogate.json
-                --passive-bounds-json /work/scripts/jam_moco/configs/lenhart2015_pfj_bounds.json
-            )
-        fi
+        LANDING_ARGS+=(
+            --surrogate pf_contact=/work/surrogates/pfj_surrogate.json
+            --passive-bounds-json /work/scripts/jam_moco/configs/lenhart2015_pfj_bounds.json
+        )
         if [[ -n "${EXTERNAL_LOADS}" ]]; then
             LANDING_ARGS+=(--external-loads "${EXTERNAL_LOADS}")
         fi

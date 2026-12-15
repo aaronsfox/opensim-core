@@ -1133,21 +1133,17 @@ def _run_ik_tool(
     ik_output_sto: Path,
     ik_setup_xml: Path,
     simplify_upper: bool = True,
-    ik_method: str = "comak",
-    comak_opts: dict | None = None,
     ik_accuracy: float = 1e-5,
 ) -> None:
-    """Run inverse kinematics on jump_1.trc.
+    """Run inverse kinematics on jump_1.trc with the knee/PFJ secondary DOFs locked.
 
-    ik_method="comak" (default) replicates OpenSim-JAM's COMAKInverseKinematicsTool:
-    a passive settle + knee-flexion sweep forward simulation gives spline functions of
-    the knee/PFJ secondary coordinates vs knee_flex_r, which are added as
-    CoordinateCouplerConstraints before ordinary marker IK (see comak_ik.py).
+    The secondary DOFs are held at their default values (locked in the IK model)
+    rather than pinned with heavily weighted coordinate tasks: weight-1000 tasks made
+    the IK objective badly scaled, so the solver stalled for several frames and then
+    jumped (2.7 cm RMS marker error).
 
-    ik_method="locked" holds the secondary DOFs at their default values (locked in the
-    IK model). Either way nothing is pinned with heavily weighted coordinate tasks any
-    more: weight-1000 tasks made the IK objective badly scaled, so the solver stalled
-    for several frames and then jumped (2.7 cm RMS marker error).
+    For COMAK-consistent secondary kinematics use the C++ COMAKInverseKinematicsTool
+    (opensim.COMAKInverseKinematicsTool, OpenSim/Comak) instead of this function.
     """
     import opensim as osim
 
@@ -1164,34 +1160,6 @@ def _run_ik_tool(
         ])
 
     ik_model_path = scaled_model_path
-    if ik_method == "comak":
-        from comak_ik import (
-            COMAK_SECONDARY_COORDS,
-            run_secondary_constraint_sim,
-            summarize_functions,
-            write_constrained_model,
-            write_function_set,
-        )
-
-        comak_dir = ik_output_sto.parent / "comak_ik"
-        functions = run_secondary_constraint_sim(
-            scaled_model_path, comak_dir, **(comak_opts or {})
-        )
-        summarize_functions(functions)
-        tmp_model = osim.Model(str(scaled_model_path))
-        coord_paths = {
-            n: tmp_model.getCoordinateSet().get(n).getAbsolutePathString() for n in functions
-        }
-        del tmp_model
-        write_function_set(
-            comak_dir / "secondary_coordinate_constraint_functions.xml", functions, coord_paths
-        )
-        ik_model_path = ik_output_sto.parent / f"{scaled_model_path.stem}_comak_ik_constrained.osim"
-        write_constrained_model(scaled_model_path, ik_model_path, functions)
-        print(f"COMAK-IK constrained model: {ik_model_path}", flush=True)
-        locked_coords = [c for c in locked_coords if c not in COMAK_SECONDARY_COORDS]
-    elif ik_method != "locked":
-        raise ValueError(f"Unknown ik_method {ik_method!r} (use 'comak' or 'locked').")
 
     # Higher weight on rigid-segment clusters + anatomical landmarks during dynamic landing
     marker_weights = [
@@ -1347,30 +1315,8 @@ def parse_args() -> argparse.Namespace:
         default=True,
         help="Weld torso_neckhead and lump arm masses/inertias into torso while removing arm bodies/joints (default: True).",
     )
-    parser.add_argument(
-        "--ik-method",
-        choices=["comak", "locked"],
-        default="comak",
-        help=(
-            "comak (default): COMAK-IK secondary constraint simulation + coupled IK (comak_ik.py). "
-            "locked: hold the knee/PFJ secondary coordinates at their defaults during IK."
-        ),
-    )
     parser.add_argument("--ik-accuracy", type=float, default=1e-5,
-                        help="InverseKinematicsTool accuracy (COMAK default 1e-5).")
-    parser.add_argument("--comak-sweep-range", type=float, nargs=2, default=[0.0, 100.0],
-                        metavar=("START_DEG", "STOP_DEG"),
-                        help="knee_flex_r sweep range for the COMAK-IK constraint simulation (deg).")
-    parser.add_argument("--comak-sweep-time", type=float, default=1.0,
-                        help="Duration of the quadratic knee-flexion sweep (s, COMAK default 1.0).")
-    parser.add_argument("--comak-settle-threshold", type=float, default=1e-5,
-                        help="Settle until max secondary change per 0.01 s step is below this (COMAK 1e-5).")
-    parser.add_argument("--comak-integrator-accuracy", type=float, default=1e-6,
-                        help="Integrator accuracy for the settle/sweep simulations (COMAK default 1e-6).")
-    parser.add_argument("--comak-step-limit", type=int, default=-1,
-                        help="Integrator internal step limit (-1 = none, COMAK default).")
-    parser.add_argument("--comak-num-points", type=int, default=20,
-                        help="Spline interpolation points per secondary coordinate (COMAK default 20).")
+                        help="InverseKinematicsTool accuracy (default 1e-5).")
     parser.add_argument("--skip-scale-ik", action="store_true", help="Only export .trc, .mot, and ExternalLoads XML.")
     parser.add_argument("--output-dir", required=True, type=Path, help="Output directory for processed files.")
     return parser.parse_args()
@@ -1489,17 +1435,7 @@ def main() -> None:
             ik_output_sto=ik_sto,
             ik_setup_xml=args.output_dir / "setup_ik_jump_1.xml",
             simplify_upper=args.simplify_upper_limb,
-            ik_method=args.ik_method,
             ik_accuracy=args.ik_accuracy,
-            comak_opts=dict(
-                start_deg=args.comak_sweep_range[0],
-                stop_deg=args.comak_sweep_range[1],
-                sweep_time=args.comak_sweep_time,
-                settle_threshold=args.comak_settle_threshold,
-                accuracy=args.comak_integrator_accuracy,
-                step_limit=args.comak_step_limit,
-                num_points=args.comak_num_points,
-            ),
         )
         summary["scaled_model"] = str(scaled_model)
         summary["ik_sto"] = str(ik_sto)

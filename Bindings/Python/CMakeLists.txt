@@ -164,7 +164,7 @@ macro(OpenSimAddPythonModule)
         target_link_libraries(${_libname} ${Python3_LIBRARIES})
     endif()
 
-    target_link_libraries(${_libname} osimTools osimExampleComponents osimJam osimMoco)
+    target_link_libraries(${_libname} osimTools osimExampleComponents osimJam osimComak osimMoco)
     
     # Set target properties for various platforms.
     # --------------------------------------------
@@ -234,6 +234,7 @@ OpenSimAddPythonModule(MODULE analyses)
 OpenSimAddPythonModule(MODULE tools)
 OpenSimAddPythonModule(MODULE examplecomponents)
 OpenSimAddPythonModule(MODULE jam)
+OpenSimAddPythonModule(MODULE comak)
 OpenSimAddPythonModule(MODULE moco)
 
 

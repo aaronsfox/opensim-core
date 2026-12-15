@@ -17,10 +17,13 @@ export APPTAINER_CACHEDIR="${PWD}/.apptainer_cache"
 mkdir -p "${APPTAINER_TMPDIR}" "${APPTAINER_CACHEDIR}"
 
 DEF_FILE="${PWD}/scripts/jam_moco/opensim_jam_moco.def"
-SIF_OUT="${PWD}/opensim_jam_moco.sif"
+# Branch to build and image name. The defaults build the COMAK rebuild branch
+# into a separate image so the existing opensim_jam_moco.sif keeps working.
+OPENSIM_BRANCH="${OPENSIM_BRANCH:-jam-comak-rebuild}"
+SIF_OUT="${SIF_OUT:-${PWD}/opensim_jam_comak.sif}"
 
-echo "Building ${SIF_OUT} from ${DEF_FILE} on $(hostname) with ${SLURM_CPUS_PER_TASK} CPUs..."
-apptainer build "${SIF_OUT}" "${DEF_FILE}"
+echo "Building ${SIF_OUT} from ${DEF_FILE} (branch ${OPENSIM_BRANCH}) on $(hostname) with ${SLURM_CPUS_PER_TASK} CPUs..."
+apptainer build --build-arg OPENSIM_BRANCH="${OPENSIM_BRANCH}" "${SIF_OUT}" "${DEF_FILE}"
 
 echo "Running container %test verification..."
 apptainer test "${SIF_OUT}"

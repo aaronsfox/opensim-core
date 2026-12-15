@@ -23,7 +23,7 @@ weights, then summary).
 Example (inside opensim_jam_moco.sif on HPC):
   python3 scripts/jam_moco/studies/study_landing_acl.py \\
       --model data/scherpereel_ab05/lenhart2015_AB05_scaled.osim \\
-      --actuation torque --lock-upper-limb --ground-contact \\
+      --lock-upper-limb --ground-contact \\
       --external-loads data/scherpereel_ab05/jump_1_external_loads.xml \\
       --surrogate tf_contact=surrogates/tfj_surrogate.json \\
       --states-ref data/scherpereel_ab05/jump_1_ik.sto \\
@@ -194,8 +194,8 @@ def _build_landing_study(
             tracking.setReference(ref_proc)
 
         tracking.setAllowUnusedReferences(True)
-        # Weak tracking of the passive knee secondary DOFs toward the reference (use the
-        # settled IK from settle_knee_guess.py). Without it nothing anchors them, so the
+        # Weak tracking of the passive knee secondary DOFs toward the reference (e.g. a
+        # COMAK result). Without it nothing anchors them, so the
         # optimizer trades tibial rotation against hip rotation freely (e.g. +18 deg of
         # knee_rot at touchdown). Translations are scaled so 1 mm costs the same as 1 deg.
         # Only the tibiofemoral secondaries: the PFJ coordinates sit at non-zero defaults in IK.
@@ -451,7 +451,7 @@ LENHART_ACL_FORCES = [
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Jump landing Moco study (torque or muscle driven), 3-stage design: "
+            "Jump landing Moco study (muscle driven), 3-stage design: "
             "(1) tracking calibration, (2A) predictive baseline w_acl=0, "
             "(2B) predictive ACL-minimized sweep, each 2B run compared against 2A."
         )
@@ -468,18 +468,6 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument("--model", type=Path, help="Reference JAM .osim model (not needed for --stage summarize).")
-    parser.add_argument(
-        "--actuation",
-        choices=["torque", "muscle"],
-        default="muscle",
-        help="Actuation mode: 'torque' (locks PFJ + removes pf_contact/PT by default) or 'muscle' (DGF muscles + unlocked PFJ).",
-    )
-    parser.add_argument(
-        "--lock-pfj",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Override PFJ locking (default: True for torque mode, False for muscle mode).",
-    )
     parser.add_argument(
         "--lock-upper-limb",
         "--simplify-upper-limb",
@@ -724,13 +712,11 @@ def _make_model(args, stage_dir: Path, surrogate_map, *, suffix: str):
     return convert_jam_model_to_smooth_moco(
         base_model_path=args.model,
         surrogate_map=surrogate_map,
-        actuation_mode=args.actuation,
-        lock_pfj=args.lock_pfj,
         lock_upper_limb=args.lock_upper_limb,
         external_loads_xml=args.external_loads,
         ground_contact=args.ground_contact,
         ground_y=args.ground_y,
-        output_model_path=stage_dir / f"landing_{args.actuation}_smooth_moco_{suffix}.osim",
+        output_model_path=stage_dir / f"landing_muscle_smooth_moco_{suffix}.osim",
     )
 
 

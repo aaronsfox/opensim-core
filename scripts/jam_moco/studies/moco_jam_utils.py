@@ -450,8 +450,6 @@ def get_foot_contact_force_paths(model) -> tuple[list[str], list[str]]:
 def convert_jam_model_to_smooth_moco(
     base_model_path: Path,
     surrogate_map: dict[str, Path],
-    actuation_mode: str = "muscle",
-    lock_pfj: bool | None = None,
     lock_upper_limb: bool = False,
     external_loads_xml: Path | None = None,
     ground_contact: bool = False,
@@ -464,7 +462,6 @@ def convert_jam_model_to_smooth_moco(
     replace_muscles_with_dgf: bool = True,
     ignore_tendon_compliance: bool = True,
     pelvis_residual_force: float = 50.0,
-    torque_optimal_force: float = 250.0,
     muscle_reserve_force: float = 25.0,
     output_model_path: Path | None = None,
 ):
@@ -477,15 +474,10 @@ def convert_jam_model_to_smooth_moco(
     surrogate_map : dict[str, Path]
         Mapping from `Smith2018ArticularContactForce` component name (e.g.,
         `"tf_contact"`, `"pf_contact"`) to its trained surrogate JSON file.
-    actuation_mode : str
-        `"muscle"` (DeGroote-Fregly muscles + light reserves/residuals; keeps
-        `pf_r` unlocked and `pf_contact` active by default) or `"torque"`
-        (removes muscles, adds `CoordinateActuator`s on active DOFs, and locks
-        `pf_r` + removes `pf_contact` and patellar ligaments by default).
-    lock_pfj : bool | None
-        Explicitly lock `pf_r` and remove `pf_contact` + patellar ligaments.
-        If None, defaults to True for `actuation_mode="torque"` and False for
-        `actuation_mode="muscle"`.
+    Muscle-driven only (DeGroote-Fregly muscles + light reserves/residuals),
+    with the full 6-DOF knee and patellofemoral joint. The torque-driven mode
+    (muscles removed, patella welded) has been retired: COMAK never simplifies
+    the knee that way and torque actuators cannot drive the patella.
     lock_upper_limb : bool
         If True, locks neck, shoulder, elbow, forearm, and wrist coordinates
         (useful for lower-limb-only marker sets like Scherpereel 2023).
@@ -497,11 +489,6 @@ def convert_jam_model_to_smooth_moco(
     """
     import opensim as osim
 
-    if actuation_mode not in ("muscle", "torque"):
-        raise ValueError(f"actuation_mode must be 'muscle' or 'torque', got: {actuation_mode}")
-
-    if lock_pfj is None:
-        lock_pfj = actuation_mode == "torque"
     if include_pelvis_residuals is None:
         # Predictive foot-ground contact runs with ZERO pelvis residuals (100% dynamically consistent)
         include_pelvis_residuals = not ground_contact
@@ -517,48 +504,7 @@ def convert_jam_model_to_smooth_moco(
 
     force_set = model.updForceSet()
 
-    # 0b. If PFJ is locked, remove pf_contact and patellar ligaments (PT1..6, lPFL*, mPFL*)
-    # so locking patella_r to femur_r does not stretch the patellar tendon during knee flexion.
     effective_surrogate_map = dict(surrogate_map)
-    if lock_pfj:
-        if "pf_contact" in effective_surrogate_map:
-            print("Skipping 'pf_contact' surrogate because lock_pfj=True.")
-            effective_surrogate_map.pop("pf_contact")
-        pf_idx = force_set.getIndex("pf_contact")
-        if pf_idx >= 0:
-            force_set.remove(pf_idx)
-            print("Removed 'pf_contact' from ForceSet (lock_pfj=True).")
-
-        patellar_ligs: list[str] = []
-        for i in range(force_set.getSize()):
-            force = force_set.get(i)
-            lig = osim.Blankevoort1991Ligament.safeDownCast(force)
-            if lig is not None and _ligament_attaches_to_body(lig, "patella_r"):
-                patellar_ligs.append(lig.getName())
-        for lname in patellar_ligs:
-            idx = force_set.getIndex(lname)
-            if idx >= 0:
-                force_set.remove(idx)
-        if patellar_ligs:
-            print(
-                f"Removed {len(patellar_ligs)} patella_r-attached ligament(s) "
-                f"(lock_pfj=True): {', '.join(patellar_ligs[:6])}"
-                + (" ..." if len(patellar_ligs) > 6 else "")
-            )
-
-        # Also remove SpringGeneralizedForce damping/springs on pf_* coordinates before welding pf_r/pf_l
-        pf_springs: list[str] = []
-        for i in range(force_set.getSize()):
-            force = force_set.get(i)
-            sgf = osim.SpringGeneralizedForce.safeDownCast(force)
-            if sgf is not None and sgf.get_coordinate().startswith("pf_"):
-                pf_springs.append(sgf.getName())
-        for sname in pf_springs:
-            idx = force_set.getIndex(sname)
-            if idx >= 0:
-                force_set.remove(idx)
-        if pf_springs:
-            print(f"Removed {len(pf_springs)} patellofemoral SpringGeneralizedForce(s) (lock_pfj=True).")
 
     # 1. Replace Blankevoort1991Ligament -> SmoothBlankevoort1991Ligament
     if smooth_ligaments:
@@ -689,15 +635,11 @@ def convert_jam_model_to_smooth_moco(
     model.finalizeFromProperties()
     model.finalizeConnections()
 
-    # 3. Replace locked/PFJ joints with WeldJoints directly (avoids upstream OpenSim
+    # 3. Replace fully locked joints with WeldJoints directly (avoids upstream OpenSim
     # ModelFactory::replaceJointWithWeldJoint nullptr segfault on Body child frames).
     joints_to_weld: list[str] = []
     joint_set = model.getJointSet()
-    if lock_pfj:
-        for pf_jname in ("pf_r", "pf_l"):
-            if joint_set.contains(pf_jname) and osim.WeldJoint.safeDownCast(joint_set.get(pf_jname)) is None:
-                joints_to_weld.append(pf_jname)
-    # Also weld any joint whose coordinates are all marked default_locked
+    # Weld any joint whose coordinates are all marked default_locked
     for i in range(joint_set.getSize()):
         j = joint_set.get(i)
         jname = j.getName()
@@ -717,15 +659,12 @@ def convert_jam_model_to_smooth_moco(
     # 4. Apply actuation and external loads via ModelProcessor
     processor = osim.ModelProcessor(model)
 
-    if actuation_mode == "torque":
-        processor.append(osim.ModOpRemoveMuscles())
-    else:
-        if replace_muscles_with_dgf:
-            processor.append(osim.ModOpReplaceMusclesWithDeGrooteFregly2016())
-            processor.append(osim.ModOpIgnorePassiveFiberForcesDGF())
-            processor.append(osim.ModOpScaleActiveFiberForceCurveWidthDGF(1.5))
-        if ignore_tendon_compliance:
-            processor.append(osim.ModOpIgnoreTendonCompliance())
+    if replace_muscles_with_dgf:
+        processor.append(osim.ModOpReplaceMusclesWithDeGrooteFregly2016())
+        processor.append(osim.ModOpIgnorePassiveFiberForcesDGF())
+        processor.append(osim.ModOpScaleActiveFiberForceCurveWidthDGF(1.5))
+    if ignore_tendon_compliance:
+        processor.append(osim.ModOpIgnoreTendonCompliance())
 
     if external_loads_xml is not None and not ground_contact:
         ext_path = Path(external_loads_xml).resolve()
@@ -741,7 +680,7 @@ def convert_jam_model_to_smooth_moco(
     if ground_contact:
         add_foot_ground_contact_spheres(moco_model, ground_y=ground_y)
 
-    # 5. Add CoordinateActuators (full torque actuators or muscle-mode reserves/residuals)
+    # 5. Add CoordinateActuators (reserves/residuals; lumbar/upper limb have no muscles)
     # Strictly exclude passive 6-DOF knee/PFJ secondary coordinates so contact + ligaments govern them.
     moco_coords = moco_model.getCoordinateSet()
     added_acts = 0
@@ -756,10 +695,6 @@ def convert_jam_model_to_smooth_moco(
                     moco_model, cname, pelvis_residual_force, name_prefix="residual"
                 )
                 added_acts += 1
-        elif actuation_mode == "torque":
-            opt_f = 100.0 if cname.startswith(("lumbar_",) + UPPER_LIMB_AND_NECK_PREFIXES) else torque_optimal_force
-            _add_coordinate_actuator(moco_model, cname, opt_f, name_prefix="torque")
-            added_acts += 1
         else:
             # Muscle mode: lumbar/upper-limb have no muscles in lenhart2015, so give them torque actuators;
             # lower-limb joints get small reserves for dynamic feasibility.
@@ -774,7 +709,7 @@ def convert_jam_model_to_smooth_moco(
     moco_model.finalizeFromProperties()
     moco_model.finalizeConnections()
     print(
-        f"Actuation mode='{actuation_mode}', lock_pfj={lock_pfj}, "
+        f"Muscle-driven model, "
         f"ground_contact={ground_contact}, pelvis_residuals={include_pelvis_residuals}: "
         f"added {added_acts} CoordinateActuator(s) (excluding passive 6-DOF knee/PFJ coordinates).",
         flush=True,

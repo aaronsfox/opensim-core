@@ -6,7 +6,7 @@
 #   3. STAGE=summarize    - compares every 2B run against 2A, after the array finishes
 #
 # Any variable understood by run_moco_slurm.sh can be set in the environment, e.g.
-#   ACTUATION=torque GROUND_CONTACT=1 CONTACT_WEIGHT=0.05 ACL_WEIGHTS="0 0.25 1 4" \
+#   GROUND_CONTACT=1 CONTACT_WEIGHT=0.05 ACL_WEIGHTS="0 0.25 1 4" \
 #       bash scripts/jam_moco/submit_landing_sweep.sh
 # Set SKIP_CALIBRATION=1 to reuse an existing <out-dir>/calibration/ solution.
 

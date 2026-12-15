@@ -1,0 +1,47 @@
+# OpenSim/Comak (`osimComak`)
+
+COMAK tools from OpenSim-JAM, ported into this OpenSim 4.6 fork:
+
+| Class | Purpose |
+|---|---|
+| `COMAKInverseKinematicsTool` | Passive settle + knee-flexion sweep of the secondary knee/PF coordinates, spline coupler constraints vs `knee_flex_r`, then constrained marker IK |
+| `COMAKTool` | Per-frame muscle redundancy solve with the secondary coordinates in quasi-static equilibrium (cost: volume-weighted activation², non-muscle actuators ×`non_muscle_actuator_weight`, optional contact energy) |
+| `COMAKSecondaryCoordinate(Set)`, `COMAKCostFunctionParameter(Set)` | COMAK settings |
+| `ForsimTool` | Forward simulation with prescribed coordinates / actuator controls |
+
+Python: `opensim.COMAKInverseKinematicsTool`, `opensim.COMAKTool`, ... (module
+`opensim.comak`).
+
+## Source and licence
+
+Ported from <https://github.com/opensim-jam-org/opensim-core>, `OpenSim/JAM/`
+(commit `a3c872a2b7befce1ec158a34fed63afdc149e34c`, OpenSim 4.5 based),
+author Colin Smith, Apache License 2.0.
+
+Changes from upstream:
+
+- Built as a separate library (`osimComak`) on top of `osimTools` and our
+  `osimJam` (which provides `Smith2018ArticularContactForce` /
+  `Smith2018ContactMesh`; `Blankevoort1991Ligament` comes from OpenSim core).
+  It cannot live in `osimJam` because `osimTools` already links `osimJam`.
+- Export macro `OSIMJAM_API` renamed `OSIMCOMAK_API`; includes point at
+  `OpenSim/Jam` for the Smith2018 classes.
+- `COMAKInverseKinematicsTool.h`: include `Model.h` (upstream relied on
+  include order).
+- `COMAKInverseKinematicsTool::performSecondaryConstraintSim()`:
+  - the sweep recorded the t = 0 state twice, so writing the sweep results
+    failed on a duplicate timestamp;
+  - the constraint-function knots were filled one past the end of their
+    vector (out-of-bounds write) and only `npts` of the `npts + 1` knots were
+    fitted; now `npts + 1` knots span the whole sweep.
+- Not ported: `JointMechanicsTool` (needs HDF5 and the VTP adapter),
+  `H5FileAdapter`, `VTPFileAdapter`, `About`, `base64`.
+
+## Test
+
+`Test/testComakWalking.cpp` reproduces the OpenSim-JAM walking example
+(`jam-resources/matlab/example/Walking/Walking/exampleWalking.m`). The data are
+in <https://github.com/opensim-jam-org/jam-resources> (Apache-2.0), fetched by
+`scripts/comak/fetch_jam_resources.sh` and passed with `JAM_RESOURCES_DIR`.
+Without it only the settings round-trip part runs. The same run through the
+Python bindings is `scripts/comak/run_comak_walking.py`.

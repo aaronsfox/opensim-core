@@ -1,10 +1,15 @@
 Bootstrap: docker
 From: ubuntu:22.04
 
+# Branch of aaronsfox/opensim-core to build (Apptainer >= 1.2):
+#   apptainer build --build-arg OPENSIM_BRANCH=jam-moco-4.6 image.sif opensim_jam_moco.def
+%arguments
+    OPENSIM_BRANCH=jam-comak-rebuild
+
 %labels
     Author aaronsfox
     Version 4.6-jam-moco
-    Description Headless OpenSim 4.6 fork (jam-moco-4.6) with OpenSim/Jam smooth ligament & articular contact models + Moco (CasADi/IPOPT) for Linux HPC
+    Description Headless OpenSim 4.6 fork ({{ OPENSIM_BRANCH }}) with OpenSim/Jam smooth ligament & articular contact models, OpenSim/Comak (COMAK tools from OpenSim-JAM) + Moco (CasADi/IPOPT) for Linux HPC
 
 %environment
     export OPENSIM_HOME=/opt/opensim-core
@@ -32,8 +37,8 @@ From: ubuntu:22.04
 
     mkdir -p /opt/build && cd /opt/build
 
-    # 1. Clone the jam-moco-4.6 branch of your opensim-core fork
-    git clone --depth 1 --branch jam-moco-4.6 https://github.com/aaronsfox/opensim-core.git
+    # 1. Clone the requested branch of your opensim-core fork
+    git clone --depth 1 --branch "{{ OPENSIM_BRANCH }}" https://github.com/aaronsfox/opensim-core.git
 
     # 2. Build OpenSim 4.6 dependencies (Simbody, CasADi, IPOPT, Catch2, spdlog)
     # Note: Use Unix Makefiles (not Ninja) here because metis/mumps/ipopt invoke
@@ -66,11 +71,14 @@ From: ubuntu:22.04
         -DOPENSIM_PYTHON_STANDALONE=OFF
     ninja -j"${BUILD_JOBS}" install
 
-    # Run the OpenSim/Jam C++ unit tests during container build
-    ctest -R testSmoothJamForces --output-on-failure
+    # Run the OpenSim/Jam and OpenSim/Comak C++ tests during container build.
+    # testComakWalking runs its settings round trip only (JAM_RESOURCES_DIR is
+    # not set at build time); run the walking reference with
+    # scripts/comak/run_comak_walking_slurm.sh.
+    ctest -R "testSmoothJamForces|testComakWalking" --output-on-failure
 
     # Cleanup build tree to keep image compact
     rm -rf /opt/build
 
 %test
-    python3 -c "import opensim as osim; print('OpenSim:', osim.GetVersion()); lig = osim.SmoothBlankevoort1991Ligament('acl', 5000.0, 0.03); c = osim.SmoothSurrogateArticularContactForce(); m = osim.Smith2018ContactMesh(); ac = osim.Smith2018ArticularContactForce(); print('Jam OK:', lig.getName(), c.getConcreteClassName(), m.getConcreteClassName(), ac.getConcreteClassName())"
+    python3 -c "import opensim as osim; print('OpenSim:', osim.GetVersion()); lig = osim.SmoothBlankevoort1991Ligament('acl', 5000.0, 0.03); c = osim.SmoothSurrogateArticularContactForce(); m = osim.Smith2018ContactMesh(); ac = osim.Smith2018ArticularContactForce(); print('Jam OK:', lig.getName(), c.getConcreteClassName(), m.getConcreteClassName(), ac.getConcreteClassName()); ik = osim.COMAKInverseKinematicsTool(); ct = osim.COMAKTool(); ft = osim.ForsimTool(); s = osim.COMAKSecondaryCoordinateSet(); print('Comak OK:', ik.getConcreteClassName(), ct.getConcreteClassName(), ft.getConcreteClassName(), s.getConcreteClassName())"

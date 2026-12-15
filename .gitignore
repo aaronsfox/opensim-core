@@ -88,3 +88,6 @@ data/
 ## OpenSim / IPOPT run artefacts
 opensim.log
 ipopt.opt
+
+# OpenSim-JAM resources (sparse checkout via scripts/comak/fetch_jam_resources.sh)
+external/jam-resources/
