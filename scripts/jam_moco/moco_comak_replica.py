@@ -298,7 +298,12 @@ def build_study(m, free: list[str], cfg: dict, ref: ComakReference, args):
         tr = is_translation(c)
         pad = (0.01 if tr else 0.2) if c not in cfg["secondary"] else (0.005 if tr else 0.1)
         problem.setStateInfo(f"{path}/value", [float(q.min() - pad), float(q.max() + pad)])
-        problem.setStateInfo(f"{path}/speed", [-args.max_speed, args.max_speed])
+        # Speed bounds from the COMAK speeds (they also set the variable
+        # scaling): twice the observed range, at least 2 rad/s or 0.1 m/s.
+        u = ref.u[c]
+        upad = max(float(np.ptp(u)), 0.1 if tr else 2.0)
+        problem.setStateInfo(f"{path}/speed", [max(float(u.min()) - upad, -args.max_speed),
+                                                min(float(u.max()) + upad, args.max_speed)])
 
     # Effort: volume-weighted activation^2, reserves x1000, near-free prescribed.
     vols = muscle_volumes(cfg["model"])
@@ -309,7 +314,9 @@ def build_study(m, free: list[str], cfg: dict, ref: ComakReference, args):
         if osim.PathActuator.safeDownCast(f) is not None:
             effort.setWeightForControl(f.getAbsolutePathString(), vols[f.getName()])
         elif f.getName().endswith("_reserve"):
-            effort.setWeightForControl(f.getAbsolutePathString(), cfg["reserve_weight"])
+            effort.setWeightForControl(
+                f.getAbsolutePathString(),
+                cfg["reserve_weight"] if args.reserve_weight is None else args.reserve_weight)
         elif f.getName().endswith("_prescribed"):
             effort.setWeightForControl(f.getAbsolutePathString(), args.prescribed_effort_weight)
     problem.addGoal(effort)
@@ -363,6 +370,12 @@ def build_study(m, free: list[str], cfg: dict, ref: ComakReference, args):
     # Without sparsity detection every goal (each realizes accelerations, so
     # evaluates contact) is finite-differenced against every variable.
     solver.set_optim_sparsity_detection(args.sparsity_detection)
+    # Knee/patella positions (mm bounds, in m) and actuator controls (tens to
+    # hundreds) differ by ~1e5 in scale; scale every variable to its bounds.
+    solver.set_scale_variables_using_bounds(args.scale_variables)
+    # Write the current iterate every N iterations, so a job that runs out of
+    # time still leaves a trajectory to inspect or restart from (--guess).
+    solver.set_output_interval(args.output_interval)
     return study, solver
 
 
@@ -395,6 +408,97 @@ def comak_guess(solver, m, free: list[str], cfg: dict, ref: ComakReference):
             vals = CubicSpline(ref.t, ref.u[mm.group(2)])(gt, 1)
             guess.setDerivative(name, osim.Vector([float(x) for x in vals]))
     return guess
+
+
+def speed_indices(m, s) -> dict[str, int]:
+    """Index of each unlocked coordinate's speed in the state's U vector."""
+    cs = m.getCoordinateSet()
+    nu = s.getNU()
+    idx = {}
+    for i in range(cs.getSize()):
+        c = cs.get(i)
+        if c.getDefaultLocked():
+            continue
+        s.updU().setToZero()
+        c.setSpeedValue(s, 1.0)
+        hits = [k for k in range(nu) if abs(s.getU().get(k) - 1.0) < 1e-12]
+        if len(hits) == 1:
+            idx[c.getName()] = hits[0]
+    s.updU().setToZero()
+    return idx
+
+
+def guess_residuals(m, guess) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    """Generalized forces missing from the guess's equations of motion
+    (inverse dynamics with every actuator at its guess control): the implicit
+    multibody residual Moco starts from, per coordinate and mesh time."""
+    import opensim as osim
+    s = m.initSystem()
+    uidx = speed_indices(m, s)
+    coord_of_u = {v: k for k, v in uidx.items()}
+    times = np.array(guess.getTimeMat()).ravel()
+    states = {n: np.array(guess.getStateMat(n)).ravel() for n in guess.getStateNames()}
+    ctrls = {n: np.array(guess.getControlMat(n)).ravel() for n in guess.getControlNames()}
+    accel = {}
+    for n in guess.getDerivativeNames():
+        mm = re.match(r"(/jointset/[^/]+/([^/]+))/accel(eration)?$", n)
+        if mm:
+            accel[mm.group(2)] = np.array(guess.getDerivativeMat(n)).ravel()
+    acts = []
+    fs = m.getForceSet()
+    for i in range(fs.getSize()):
+        a = osim.ScalarActuator.safeDownCast(fs.get(i))
+        if a is not None and a.getAbsolutePathString() in ctrls:
+            acts.append((a, ctrls[a.getAbsolutePathString()]))
+    ids = osim.InverseDynamicsSolver(m)
+    res = {c: np.zeros(len(times)) for c in uidx}
+    for r, t in enumerate(times):
+        s.setTime(float(t))
+        for n, v in states.items():
+            m.setStateVariableValue(s, n, float(v[r]))
+        for a, v in acts:
+            a.overrideActuation(s, True)
+            a.setOverrideActuation(s, float(v[r]) * a.getOptimalForce())
+        udot = osim.Vector(s.getNU(), 0.0)
+        for c, k in uidx.items():
+            if c in accel:
+                udot.set(k, float(accel[c][r]))
+        tau = ids.solve(s, udot)
+        for k, c in coord_of_u.items():
+            res[c][r] = tau.get(k)
+    for a, _ in acts:
+        a.overrideActuation(s, False)
+    return times, res
+
+
+def fill_actuators_from_inverse_dynamics(m, guess, fill_reserves: bool, out: Path) -> dict:
+    """Put the guess's missing generalized forces into the near-free actuators
+    on the prescribed coordinates (and, if fill_reserves, the reserves), so the
+    solver starts dynamically consistent instead of ~300 N off."""
+    import opensim as osim
+    times, res = guess_residuals(m, guess)
+    before = {c: float(np.abs(v).max()) for c, v in res.items()}
+    fs = m.getForceSet()
+    for c, tau in res.items():
+        for suffix, fill in (("_prescribed", True), ("_reserve", fill_reserves)):
+            if not fill or fs.getIndex(f"{c}{suffix}") < 0:
+                continue
+            act = osim.CoordinateActuator.safeDownCast(fs.get(f"{c}{suffix}"))
+            path = act.getAbsolutePathString()
+            cur = np.array(guess.getControlMat(path)).ravel()
+            new = cur + tau / act.getOptimalForce()
+            lo, hi = act.getMinControl(), act.getMaxControl()
+            guess.setControl(path, osim.Vector([float(x) for x in np.clip(new, lo, hi)]))
+    _, res2 = guess_residuals(m, guess)
+    after = {c: float(np.abs(v).max()) for c, v in res2.items()}
+    worst = sorted(before, key=lambda c: -before[c])[:12]
+    print("\nGuess equation-of-motion residual (max |N or N*m|), before -> after filling "
+          f"actuators from inverse dynamics (reserves {'filled' if fill_reserves else 'not filled'}):")
+    for c in worst:
+        print(f"  {c:16s} {before[c]:10.3g} -> {after[c]:10.3g}")
+    rep = dict(before=before, after=after, reserves_filled=fill_reserves)
+    (out / "guess_residuals.json").write_text(json.dumps(rep, indent=2))
+    return rep
 
 
 # ---------------------------------------------------------------------------
@@ -438,7 +542,10 @@ def parse_args():
     ap.add_argument("--constraint-tol", type=float, default=1e-4)
     ap.add_argument("--linear-solver", default="auto")
     ap.add_argument("--activation-lower-bound", type=float, default=0.01, help="COMAK default")
-    ap.add_argument("--reserve-bound", type=float, default=1000.0)
+    ap.add_argument("--reserve-bound", type=float, default=250.0)
+    ap.add_argument("--reserve-weight", type=float, default=None,
+                    help="override COMAK's non_muscle_actuator_weight (e.g. a low value for "
+                         "a first stage, then rerun with --guess at the COMAK weight)")
     ap.add_argument("--prescribed-force", type=float, default=1000.0)
     ap.add_argument("--prescribed-effort-weight", type=float, default=1e-3)
     ap.add_argument("--primary-weight", type=float, default=1e4)
@@ -453,6 +560,18 @@ def parse_args():
     ap.add_argument("--max-speed", type=float, default=50.0)
     ap.add_argument("--sparsity-detection", choices=["random", "initial-guess", "none"],
                     default="random")
+    ap.add_argument("--guess", type=Path, default=None,
+                    help="start from this MocoTrajectory (e.g. a coarser replica solution) "
+                         "instead of the COMAK solution")
+    ap.add_argument("--no-fill-actuators", dest="fill_actuators", action="store_false",
+                    help="do not fill the prescribed-coordinate actuators (and reserves) "
+                         "from inverse dynamics of the guess")
+    ap.add_argument("--no-fill-reserves", action="store_true",
+                    help="fill only the prescribed-coordinate actuators, leave reserves at COMAK's")
+    ap.add_argument("--no-scale-variables", dest="scale_variables", action="store_false",
+                    help="do not scale the NLP variables by their bounds")
+    ap.add_argument("--output-interval", type=int, default=10,
+                    help="write the current iterate every N iterations (0 = off)")
     ap.add_argument("--check-only", action="store_true")
     ap.add_argument("--skip-inertia-check", action="store_true")
     return ap.parse_args()
@@ -482,7 +601,13 @@ def main():
         summary["inertia_check"] = inertia_check(m, cfg, ref, out)
 
     study, solver = build_study(m, free, cfg, ref, args)
-    guess = comak_guess(solver, m, free, cfg, ref)
+    guess = comak_guess(solver, m, free, cfg, ref) if args.guess is None \
+        else osim.MocoTrajectory(str(args.guess))
+    if args.guess is not None:
+        guess.resampleWithNumTimes(2 * args.mesh_intervals + 1)
+    if args.fill_actuators:
+        summary["guess_residuals"] = fill_actuators_from_inverse_dynamics(
+            m, guess, not args.no_fill_reserves, out)
     guess.write(str(out / "comak_guess.sto"))
     solver.setGuess(guess)
     study.printToXML(str(out / "replica_study.omoco"))

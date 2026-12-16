@@ -23,6 +23,14 @@
 #   sbatch --export=ALL,MODE=check --time=02:00:00 scripts/jam_moco/run_moco_walking_replica_slurm.sh
 #   sbatch scripts/jam_moco/run_moco_walking_replica_slurm.sh
 #   sbatch --export=ALL,EXTRA_ARGS="--secondary-accel-weight 0" scripts/jam_moco/run_moco_walking_replica_slurm.sh
+#
+# Two-stage solve (low reserve weight first, then COMAK's 1000 from that result):
+#   sbatch --export=ALL,OUT=/work/projects/moco_walking/step2_replica_stageA,EXTRA_ARGS="--reserve-weight 1" \
+#       scripts/jam_moco/run_moco_walking_replica_slurm.sh
+#   sbatch --export=ALL,EXTRA_ARGS="--guess /work/projects/moco_walking/step2_replica_stageA/replica_solution.sto" \
+#       scripts/jam_moco/run_moco_walking_replica_slurm.sh
+# Every 10 iterations the current iterate is written to the output folder
+# (MocoCasADiSolver trajectories), so a job that times out can be restarted with --guess.
 
 set -euo pipefail
 mkdir -p logs
