@@ -121,3 +121,14 @@ and per contact and variant: force magnitude and vector error, pressures,
 area, time per frame), `ligaments_{original,smooth}.sto`, `contacts.sto`,
 `<variant>_model.osim`, and `walking_residuals_<model>.sto/.json` (COMAK's
 solution checked for equilibrium in each model).
+
+Step 2 (Moco COMAK replica, `scripts/jam_moco/moco_comak_replica.py`,
+`run_moco_walking_replica_slurm.sh`): the COMAK walking solve rebuilt in Moco
+from the same comak_settings.xml (path actuators with F = a Fmax, volume-weighted
+a^2, reserves x1000, prescribed coordinates tracked with near-free actuators,
+primary q/u/udot tracked, secondary udot^2 penalised, smooth ligaments and
+smooth mesh contact in normal mode), started from the COMAK solution.
+`MODE=check` writes `step2_replica_check/` (inertia_check.json: the inertia force
+COMAK's quasi-static assumption drops; guess evaluation). `MODE=solve` writes
+`step2_replica/` (replica_solution.sto, replica_outputs.sto, replica_summary.json).
+Plot locally with `scripts/jam_moco/plot_replica_vs_comak.py`.

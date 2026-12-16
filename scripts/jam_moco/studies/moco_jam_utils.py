@@ -464,6 +464,7 @@ def convert_jam_model_to_smooth_moco(
     ignore_tendon_compliance: bool = True,
     pelvis_residual_force: float = 50.0,
     muscle_reserve_force: float = 25.0,
+    add_coordinate_actuators: bool = True,
     output_model_path: Path | None = None,
 ):
     """Convert a reference JAM `.osim` model into a Moco-smooth `opensim.Model`.
@@ -493,6 +494,9 @@ def convert_jam_model_to_smooth_moco(
     smooth_ligaments : bool
         If True, replaces every `Blankevoort1991Ligament` in the ForceSet with
         `SmoothBlankevoort1991Ligament` preserving geometry path & parameters.
+    add_coordinate_actuators : bool
+        If False, adds no reserves, residuals or torque actuators (the caller
+        sets up its own actuation, e.g. the COMAK replica).
     """
     import opensim as osim
 
@@ -739,7 +743,7 @@ def convert_jam_model_to_smooth_moco(
     # Strictly exclude passive 6-DOF knee/PFJ secondary coordinates so contact + ligaments govern them.
     moco_coords = moco_model.getCoordinateSet()
     added_acts = 0
-    for i in range(moco_coords.getSize()):
+    for i in range(moco_coords.getSize() if add_coordinate_actuators else 0):
         c = moco_coords.get(i)
         cname = c.getName()
         if c.getDefaultLocked() or cname in PASSIVE_KNEE_COORDS:
