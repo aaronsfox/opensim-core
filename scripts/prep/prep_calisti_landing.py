@@ -662,9 +662,12 @@ def run_joint_mechanics(osim, model: Path, states: Path, out_dir: Path, trial: s
     from run_comak_walking import build_joint_mechanics
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    comak_file = lambda kind: PurePosixPath(rel(states.with_name(f"{trial}_{kind}.sto"), out_dir))  # noqa: E731
     jm = build_joint_mechanics(osim, PurePosixPath(rel(model, out_dir)),
                                PurePosixPath(rel(states, out_dir)), PurePosixPath("."),
-                               trial, write_vtp=write_vtp)
+                               trial, write_vtp=write_vtp,
+                               activations_sto=comak_file("activations"),
+                               forces_sto=comak_file("force"))
     xml = out_dir / "joint_mechanics_settings.xml"
     jm.printToXML(str(xml))
     del jm

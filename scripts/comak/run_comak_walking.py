@@ -183,13 +183,22 @@ def build_comak(osim, model_file: Path, ik_mot: Path, ext_loads: Path,
 
 def build_joint_mechanics(osim, model_file: Path, states_sto: Path, out_dir: Path,
                           basename: str, start: float = -1, stop: float = -1,
-                          write_vtp: bool = False):
+                          write_vtp: bool = False, activations_sto=None, forces_sto=None):
     """JointMechanicsTool on COMAK states, as in exampleWalking.m but with .sto
     tables (<basename>_ligaments/_contacts/_muscles/_coordinates.sto) in place
-    of the .h5 file and no cycle normalisation."""
+    of the .h5 file and no cycle normalisation.
+
+    COMAK's _states.sto keeps the default muscle activations (COMAK applies its
+    solution as overridden actuator forces), so pass its _activations.sto and
+    _force.sto for the muscle outputs. Ligament and contact outputs depend only
+    on the kinematics in the states file."""
     jm = osim.JointMechanicsTool()
     jm.set_model_file(str(model_file))
     jm.set_input_states_file(str(states_sto))
+    if activations_sto:
+        jm.set_input_activations_file(str(activations_sto))
+    if forces_sto:
+        jm.set_input_forces_file(str(forces_sto))
     jm.set_use_muscle_physiology(False)
     jm.set_results_file_basename(basename)
     jm.set_results_directory(str(out_dir))
@@ -303,7 +312,9 @@ def main() -> None:
     states = comak_dir / "walking_states.sto"
     if not args.skip_joint_mechanics and states.exists():
         jm = build_joint_mechanics(osim, model_file, states, jm_dir, "walking",
-                                   write_vtp=args.write_vtp)
+                                   write_vtp=args.write_vtp,
+                                   activations_sto=comak_dir / "walking_activations.sto",
+                                   forces_sto=comak_dir / "walking_force.sto")
         jm.printToXML(str(inputs / "joint_mechanics_settings.xml"))
         if not jm.run():
             raise RuntimeError("JointMechanicsTool failed")
