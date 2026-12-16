@@ -445,7 +445,7 @@ def parse_args():
     ap.add_argument("--prescribed-weight", type=float, default=1e4)
     ap.add_argument("--primary-accel-weight", type=float, default=1.0)
     ap.add_argument("--prescribed-accel-weight", type=float, default=1.0)
-    ap.add_argument("--secondary-accel-weight", type=float, default=1e-2,
+    ap.add_argument("--secondary-accel-weight", type=float, default=1e-6,
                     help="weight on secondary udot^2 (0 = true dynamics, no penalty)")
     ap.add_argument("--translation-scale", type=float, default=300.0,
                     help="weight multiplier for translations: ~1 mm counts like ~1 deg")
