@@ -13,6 +13,8 @@ driven by, and writes one PNG per figure and a combined PDF into
   activations          muscle activations by functional group
   muscle_forces        muscle forces by functional group (body weights)
   reserves             reserve actuator forces
+  residuals            force residuals per frame (if comak_residuals.py has
+                       written <prefix>_residuals.json/.sto)
 
 Ligament and contact outputs are left to JointMechanicsTool.
 
@@ -274,6 +276,39 @@ def fig_reserves(plt, force: Table, events, spans):
     return fig
 
 
+def fig_residuals(plt, res_json: Path, res_sto: Path, primary_names, side, events, spans):
+    import json
+    summ = json.loads(res_json.read_text())
+    fr = summ["frames"]
+    t = np.array([f["time"] for f in fr])
+    pct = np.array([f["pct"] for f in fr])
+    reset = np.array([f.get("max_udot_error", 0) >= 49.99 for f in fr])
+    tab = Table(res_sto)
+    fig, (a1, a2) = plt.subplots(2, 1, figsize=(8, 5.6), sharex=True)
+    a1.semilogy(t, np.maximum(pct, 1e-3), color=SERIES[0], marker="o", ms=3.5)
+    if reset.any():
+        a1.plot(t[reset], np.maximum(pct[reset], 1e-3), ls="none", marker="X", ms=8,
+                color="#ec4647", label="reset to previous frame")
+        a1.legend(loc="upper left")
+    a1.axhline(summ["flag_pct"], color=INK_2, lw=1, ls=":")
+    a1.annotate(f"flag {summ['flag_pct']:g}%", (1, summ["flag_pct"]), xycoords=("axes fraction", "data"),
+                xytext=(-2, 2), textcoords="offset points", ha="right", fontsize=8, color=INK_2)
+    a1.set_ylabel("Worst secondary residual\n(% of structure load)")
+    a1.set_title(f"Equilibrium residuals: {len(summ['flagged_times'])}/{len(fr)} frames above "
+                 f"{summ['flag_pct']:g}%")
+    for k, n in enumerate(primary_names[:4]):
+        y = tab.get(f"{n}_{side}_residual")
+        if y is not None:
+            a2.plot(tab.t, y, color=SERIES[k], label=n)
+    a2.set_ylabel("Primary residual (N·m)")
+    a2.set_xlabel("Time (s)")
+    a2.legend(loc="upper left", bbox_to_anchor=(1.01, 1))
+    for ax in (a1, a2):
+        mark_events(ax, events, spans, label=ax is a1)
+    fig.tight_layout()
+    return fig
+
+
 # --------------------------------------------------------------------------- main
 def plot_comak_results(results_dir, prefix=None, comak_ik=None, events=(), side="r",
                        mass=None, out_dir=None, tol=1.0, worst=50.0):
@@ -327,6 +362,10 @@ def plot_comak_results(results_dir, prefix=None, comak_ik=None, events=(), side=
             plt, force, side, 1.0 / bw if bw else 1.0, "Force (BW)" if bw else "Force (N)",
             "Muscle forces" + (f" (BW = {bw:.0f} N)" if bw else ""), events, spans)))
         figs.append(("reserves", fig_reserves(plt, force, events, spans)))
+    if f("residuals").exists() and (results / f"{prefix}_residuals.json").exists():
+        figs.append(("residuals", fig_residuals(
+            plt, results / f"{prefix}_residuals.json", f("residuals"),
+            ["hip_flex", "knee_flex", "ankle_flex", "hip_add"], side, events, spans)))
 
     pdf_path = out / f"{prefix}_comak_review.pdf"
     with PdfPages(pdf_path) as pdf:

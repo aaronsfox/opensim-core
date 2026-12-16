@@ -309,6 +309,13 @@ def main() -> None:
                                  args.start_time, args.stop_time)
             print(f"Inverse dynamics -> {id_dir}", flush=True)
 
+    if not args.skip_comak:
+        from comak_residuals import compute_residuals
+        _, resid = compute_residuals(comak_dir, "walking",
+                                     settings=inputs / "comak_settings.xml")
+        print(f"Equilibrium residuals: {len(resid['flagged_times'])} frames above "
+              f"{resid['flag_pct']}% {resid['flagged_times']}", flush=True)
+
     states = comak_dir / "walking_states.sto"
     if not args.skip_joint_mechanics and states.exists():
         jm = build_joint_mechanics(osim, model_file, states, jm_dir, "walking",

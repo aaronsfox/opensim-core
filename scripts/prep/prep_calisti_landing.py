@@ -874,6 +874,10 @@ def main() -> None:
             print(f"  top activations: " + ", ".join(f"{k} {v['max']}" for k, v in summ["top_activations"].items()))
             if "reserve_max_abs" in summ:
                 print(f"  largest non-muscle actuator forces: {summ['reserve_max_abs']}")
+            from comak_residuals import compute_residuals
+            _, resid = compute_residuals(comak_dir, trial)
+            print(f"  equilibrium residuals: {len(resid['flagged_times'])} frames above "
+                  f"{resid['flag_pct']}% of the knee structure load {resid['flagged_times']}")
             if not args.skip_joint_mechanics:
                 jm_xml = run_joint_mechanics(osim, scaled, comak_dir / f"{trial}_states.sto",
                                              res / "joint_mechanics", trial, args.write_vtp)
