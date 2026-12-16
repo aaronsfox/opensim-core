@@ -74,7 +74,8 @@ def add_external_loads(osim, model, xml_path: Path, keep: list):
         model.addForce(f)
 
 
-def compute_residuals(results_dir, prefix=None, flag_pct=5.0, settings=None):
+def compute_residuals(results_dir, prefix=None, flag_pct=5.0, settings=None, model=None,
+                      out_suffix="residuals", out_dir=None):
     import opensim as osim
 
     results = Path(results_dir).resolve()
@@ -84,7 +85,7 @@ def compute_residuals(results_dir, prefix=None, flag_pct=5.0, settings=None):
     base = settings.parent  # settings paths are relative to the settings file
     root = ET.parse(settings).getroot()
     text = lambda tag: (root.findtext(f".//{tag}") or "").strip()  # noqa: E731
-    model_file = resolve(base, text("model_file"))
+    model_file = Path(model).resolve() if model else resolve(base, text("model_file"))
     secondary = [c.text.strip() for c in root.iter("coordinate")]
     primary = text("primary_coordinates").split()
 
@@ -95,7 +96,11 @@ def compute_residuals(results_dir, prefix=None, flag_pct=5.0, settings=None):
         model = osim.Model(str(model_file))
         if text("force_set_file"):
             fs = osim.ForceSet(str(resolve(base, text("force_set_file"))))
+            cset0 = model.getCoordinateSet()
             for i in range(fs.getSize()):
+                ca = osim.CoordinateActuator.safeDownCast(fs.get(i))
+                if ca is not None and not cset0.contains(ca.get_coordinate()):
+                    continue  # e.g. a coordinate welded in a converted model
                 model.addForce(fs.get(i).clone())
         if text("external_loads_file"):
             add_external_loads(osim, model, resolve(base, text("external_loads_file")), keep)
@@ -135,7 +140,9 @@ def compute_residuals(results_dir, prefix=None, flag_pct=5.0, settings=None):
     fset = model.getForceSet()
     structures = [f for f in (fset.get(i) for i in range(fset.getSize()))
                   if f.getConcreteClassName() in ("Blankevoort1991Ligament",
-                                                  "Smith2018ArticularContactForce")]
+                                                  "Smith2018ArticularContactForce",
+                                                  "SmoothBlankevoort1991Ligament",
+                                                  "SmoothSurrogateArticularContactForce")]
 
     # States and target accelerations.
     scols, sdata, _ = read_table(results / f"{prefix}_states.sto")
@@ -190,7 +197,9 @@ def compute_residuals(results_dir, prefix=None, flag_pct=5.0, settings=None):
     table = osim.TimeSeriesTable(list(map(float, times)),
                                  osim.Matrix.createFromMat(np.column_stack(cols)), labels)
     table.addTableMetaDataString("units", "N for translations, N*m for rotations")
-    out_sto = results / f"{prefix}_residuals.sto"
+    out = Path(out_dir).resolve() if out_dir else results
+    out.mkdir(parents=True, exist_ok=True)
+    out_sto = out / f"{prefix}_{out_suffix}.sto"
     osim.STOFileAdapter.write(table, str(out_sto))
 
     # Percent of structure load, secondaries only.
@@ -221,7 +230,7 @@ def compute_residuals(results_dir, prefix=None, flag_pct=5.0, settings=None):
         "flagged_times": [f["time"] for f in frames if f["pct"] > flag_pct],
         "frames": frames,
     }
-    (results / f"{prefix}_residuals.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+    (out / f"{prefix}_{out_suffix}.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
     return out_sto, summary
 
 
@@ -230,10 +239,14 @@ def main(argv=None):
     p.add_argument("results_dir", help="COMAKTool results directory (with comak_settings.xml)")
     p.add_argument("--prefix")
     p.add_argument("--settings", help="COMAK settings XML (default: <results_dir>/comak_settings.xml)")
+    p.add_argument("--model", help="evaluate in this model instead of the settings' model_file "
+                                   "(e.g. the smooth Moco model)")
+    p.add_argument("--out-dir", help="write the results here instead of results_dir")
+    p.add_argument("--out-suffix", default="residuals", help="output file suffix (default residuals)")
     p.add_argument("--flag-pct", type=float, default=5.0,
                    help="flag frames whose worst secondary residual exceeds this %% of its structure load")
     a = p.parse_args(argv)
-    out, summ = compute_residuals(a.results_dir, a.prefix, a.flag_pct, a.settings)
+    out, summ = compute_residuals(a.results_dir, a.prefix, a.flag_pct, a.settings, a.model, a.out_suffix, a.out_dir)
     print(f"Wrote {out}")
     print(f"{'time':>7} {'conv':>4} {'udot err':>8}  {'worst coord':<11} {'resid':>9} {'load':>9} {'%':>7}")
     for f in summ["frames"]:

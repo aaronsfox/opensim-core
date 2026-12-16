@@ -30,6 +30,7 @@ Run scripts from the repository root and pass project paths explicitly, e.g.
 |---|---|---|---|
 | `comak_walking` | [jam-resources](https://github.com/opensim-jam-org/jam-resources) Lenhart 2015 model, `overground_17` walking (`bash scripts/comak/fetch_jam_resources.sh`) | Apache-2.0 | COMAK reference run of the OpenSim-JAM walking example (`scripts/comak/run_comak_walking.py`) |
 | `calisti2025_landing` | Calisti et al. 2025, *Sci Data* 12:1645, [figshare 10.6084/m9.figshare.28890545](https://doi.org/10.6084/m9.figshare.28890545) | CC BY 4.0 (cite the paper) | Single-leg landings (SLH etc.) with the full-body Lenhart model: COMAK reference, then Moco |
+| `moco_walking` | Same model and trial as `comak_walking` | Apache-2.0 | Moco replica of the COMAK walking run, compared with `comak_walking/results` |
 
 ### calisti2025_landing notes
 
@@ -74,3 +75,34 @@ python3 -u scripts/prep/prep_calisti_landing.py --subject sub14 --skip-scale --t
   `models/<sub>_lenhart2015_scaled*.osim`, `models/<sub>_comak_ik/` (sweep
   settings and functions); `results/<sub>/<trial>/{ik, comak_ik, comak}`
   (standard IK result, COMAK-IK and COMAKTool settings).
+
+### moco_walking notes
+
+Moco version of the COMAK walking run, built in steps and checked against
+`comak_walking/results` at each one. Uses the jam-resources `lenhart2015.osim`,
+the model the walking trial was collected and COMAK-solved with (no extra
+scaling), so its surrogates must be trained on that model.
+
+```
+projects/moco_walking/
+  surrogates/              tfj_ / pfj_ samples (.npz) and surrogates (.json)
+  step1_smooth_vs_comak/   smooth model vs COMAK along the COMAK frames
+```
+
+Step 1 (smooth model equivalence), from the repository root on the HPC:
+
+```
+JOINT=tfj MODEL_FILE=/work/projects/comak_walking/data/jam-resources/models/knee_healthy/lenhart2015/lenhart2015.osim \
+  BOUNDS_JSON=/work/scripts/jam_moco/configs/lenhart2015_walking_tfj_bounds.json \
+  OUT_DIR=/work/projects/moco_walking/surrogates SIF_IMAGE=$PWD/opensim_jam_comak.sif \
+  sbatch scripts/jam_moco/run_surrogate_pipeline_slurm.sh
+JOINT=pfj MODEL_FILE=/work/projects/comak_walking/data/jam-resources/models/knee_healthy/lenhart2015/lenhart2015.osim \
+  OUT_DIR=/work/projects/moco_walking/surrogates SIF_IMAGE=$PWD/opensim_jam_comak.sif \
+  sbatch scripts/jam_moco/run_surrogate_pipeline_slurm.sh
+sbatch scripts/jam_moco/run_moco_walking_step1_slurm.sh      # after both finish
+```
+
+Step 1 outputs: `comparison.json` (per ligament group and contact: RMSE,
+peaks, worst error and when), `ligaments_{original,smooth}.sto`,
+`contacts.sto`, `smooth_model.osim`, and `walking_residuals_{original,smooth}`
+(.sto/.json: COMAK's solution checked for equilibrium in each model).

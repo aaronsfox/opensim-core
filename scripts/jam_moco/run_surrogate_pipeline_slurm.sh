@@ -11,7 +11,14 @@
 set -euo pipefail
 mkdir -p logs
 
-# Select joint: "tfj" (tibiofemoral) or "pfj" (patellofemoral)
+# Select joint: "tfj" (tibiofemoral) or "pfj" (patellofemoral).
+# A surrogate is specific to one model's cartilage meshes: set MODEL_FILE to the
+# model the simulation uses and OUT_DIR to that project's surrogates folder, e.g.
+# (Moco walking, the jam-resources Lenhart model used by the COMAK walking run):
+#   JOINT=tfj MODEL_FILE=/work/projects/comak_walking/data/jam-resources/models/knee_healthy/lenhart2015/lenhart2015.osim \
+#   BOUNDS_JSON=/work/scripts/jam_moco/configs/lenhart2015_walking_tfj_bounds.json \
+#   OUT_DIR=/work/projects/moco_walking/surrogates SIF_IMAGE=$PWD/opensim_jam_comak.sif \
+#   sbatch scripts/jam_moco/run_surrogate_pipeline_slurm.sh
 JOINT="${JOINT:-tfj}"
 SIF_IMAGE="${SIF_IMAGE:-${PWD}/opensim_jam_moco.sif}"
 MODEL_FILE="${MODEL_FILE:-/work/data/scherpereel_ab05/lenhart2015_AB05_scaled.osim}"
@@ -27,7 +34,7 @@ TARGET_FORCE_MAX="${TARGET_FORCE_MAX:-10000}"
 
 if [[ "${JOINT}" == "tfj" ]]; then
     CONTACT_FORCE="/forceset/tf_contact"
-    BOUNDS_JSON="/work/scripts/jam_moco/configs/lenhart2015_tfj_bounds.json"
+    BOUNDS_JSON="${BOUNDS_JSON:-/work/scripts/jam_moco/configs/lenhart2015_tfj_bounds.json}"
     COORDS=(knee_tx_r knee_ty_r knee_tz_r knee_add_r knee_rot_r knee_flex_r)
     SAMPLES_OUT="${OUT_DIR}/tfj_samples.npz"
     SURROGATE_OUT="${OUT_DIR}/tfj_surrogate.json"
@@ -35,7 +42,7 @@ if [[ "${JOINT}" == "tfj" ]]; then
     MAX_FORCE="${MAX_FORCE:-15000}"
 elif [[ "${JOINT}" == "pfj" ]]; then
     CONTACT_FORCE="/forceset/pf_contact"
-    BOUNDS_JSON="/work/scripts/jam_moco/configs/lenhart2015_pfj_bounds.json"
+    BOUNDS_JSON="${BOUNDS_JSON:-/work/scripts/jam_moco/configs/lenhart2015_pfj_bounds.json}"
     COORDS=(pf_tx_r pf_ty_r pf_tz_r pf_flex_r pf_rot_r pf_tilt_r)
     SAMPLES_OUT="${OUT_DIR}/pfj_samples.npz"
     SURROGATE_OUT="${OUT_DIR}/pfj_surrogate.json"
@@ -64,7 +71,11 @@ fi
 export OPENBLAS_NUM_THREADS=1
 export OMP_NUM_THREADS=1
 
-mkdir -p "${PWD}/surrogates"
+# OUT_DIR is a container path under /work (= ${PWD}); create it on the host.
+mkdir -p "${PWD}${OUT_DIR#/work}"
+echo "Model: ${MODEL_FILE}"
+echo "Bounds: ${BOUNDS_JSON}"
+echo "Output: ${OUT_DIR} (image ${SIF_IMAGE})"
 
 echo "=== Stage 1 (${JOINT}): Parallel 6-DOF sampling with Smith2018ArticularContactForce ==="
 apptainer exec --bind "${PWD}:/work" "${SIF_IMAGE}" \
