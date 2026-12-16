@@ -142,7 +142,8 @@ def compute_residuals(results_dir, prefix=None, flag_pct=5.0, settings=None, mod
                   if f.getConcreteClassName() in ("Blankevoort1991Ligament",
                                                   "Smith2018ArticularContactForce",
                                                   "SmoothBlankevoort1991Ligament",
-                                                  "SmoothSurrogateArticularContactForce")]
+                                                  "SmoothSurrogateArticularContactForce",
+                                                  "Smith2018SmoothArticularContactForce")]
 
     # States and target accelerations.
     scols, sdata, _ = read_table(results / f"{prefix}_states.sto")

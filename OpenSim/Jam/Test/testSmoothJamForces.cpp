@@ -1,5 +1,6 @@
 #include <OpenSim/Jam/Smith2018ArticularContactForce.h>
 #include <OpenSim/Jam/Smith2018ContactMesh.h>
+#include <OpenSim/Jam/Smith2018SmoothArticularContactForce.h>
 #include <OpenSim/Jam/SmoothBlankevoort1991Ligament.h>
 #include <OpenSim/Jam/SmoothSurrogateArticularContactForce.h>
 #include <OpenSim/Simulation/Model/Model.h>
@@ -13,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 using namespace OpenSim;
 
@@ -25,7 +27,7 @@ TEST_CASE("SmoothBlankevoort1991Ligament continuity and model evaluation") {
 
     SECTION("Matches Blankevoort (1991) asymptotically in linear regime") {
         const double e = 0.10;
-        const double fExact = 5000.0 * (e - 0.03);
+        const double fExact = 5000.0 * (e - 0.5 * 0.03);
         const double fSmooth = lig.calcSpringForceFromStrain(e);
         REQUIRE(std::abs(fSmooth - fExact) < 1e-2);
     }
@@ -66,14 +68,17 @@ TEST_CASE("SmoothBlankevoort1991Ligament continuity and model evaluation") {
                 Catch::Approx(lig.calcSpringForceFromStrain(0.03)).margin(1e-6));
     }
 
-    SECTION("Piecewise mode matches opensim-jam Blankevoort1991Ligament") {
+    SECTION("Piecewise mode matches OpenSim Blankevoort1991Ligament") {
         SmoothBlankevoort1991Ligament pw("pw", 5000.0, 0.03, 0.03, 50.0);
         pw.set_enable_smooth_transitions(false);
         pw.finalizeFromProperties();
         REQUIRE(pw.calcTotalForceFromStrainAndRate(0.10, -1.0) ==
-                Catch::Approx(5000.0 * 0.07));
+                Catch::Approx(5000.0 * 0.085));
         REQUIRE(pw.calcTotalForceFromStrainAndRate(0.10, 1.0) ==
-                Catch::Approx(5000.0 * 0.07 + 50.0));
+                Catch::Approx(5000.0 * 0.085 + 50.0));
+        // Toe region: F = k e^2 / (2 e_t)
+        REQUIRE(pw.calcTotalForceFromStrainAndRate(0.02, -1.0) ==
+                Catch::Approx(0.5 * 5000.0 * 0.02 * 0.02 / 0.03));
         REQUIRE(pw.calcTotalForceFromStrainAndRate(-0.01, 1.0) == 0.0);
     }
 
@@ -389,4 +394,92 @@ TEST_CASE("SmoothSurrogateArticularContactForce rejects mis-shaped networks") {
         "contact", model.getGround(), *tibia, jsonPath));
     REQUIRE_THROWS(model.initSystem());
     std::remove(jsonPath.c_str());
+}
+
+TEST_CASE("Smith2018SmoothArticularContactForce matches Smith2018 on flat meshes") {
+    // Facing 2 cm x 2 cm quads 5 cm off the X axis (non-zero moment), the
+    // casting quad pushed 1 mm into the target along -X.
+    const auto cwd = std::filesystem::current_path();
+    const std::string targetObj = (cwd / "test_jam_smooth_target.obj").string();
+    const std::string castingObj = (cwd / "test_jam_smooth_casting.obj").string();
+    {
+        std::ofstream ofs(targetObj);
+        ofs << "v 0.0 0.04 -0.01\nv 0.0 0.06 -0.01\nv 0.0 0.06 0.01\n"
+            << "v 0.0 0.04 0.01\nf 1 2 3\nf 1 3 4\n";
+    }
+    {
+        std::ofstream ofs(castingObj);
+        ofs << "v 0.0 0.04 -0.01\nv 0.0 0.06 -0.01\nv 0.0 0.06 0.01\n"
+            << "v 0.0 0.04 0.01\nf 1 3 2\nf 1 4 3\n";
+    }
+    Model model;
+    auto* femur = new Body("femur", 2.0, SimTK::Vec3(0), SimTK::Inertia(1));
+    auto* tibia = new Body("tibia", 2.0, SimTK::Vec3(0), SimTK::Inertia(1));
+    model.addBody(femur);
+    model.addBody(tibia);
+    model.addJoint(new WeldJoint("ground_femur", model.getGround(), *femur));
+    auto* jSlide = new SliderJoint("knee_slide", *femur, *tibia);
+    model.addJoint(jSlide);
+    auto* targetMesh = new Smith2018ContactMesh("femur_cart", targetObj, *femur);
+    auto* castingMesh = new Smith2018ContactMesh("tibia_cart", castingObj, *tibia);
+    for (auto* m : {targetMesh, castingMesh}) {
+        m->set_elastic_modulus(1.0e6);
+        m->set_poissons_ratio(0.45);
+        m->set_thickness(0.005);
+        model.addContactGeometry(m);
+    }
+    auto* smith = new Smith2018ArticularContactForce(
+        "smith", *targetMesh, *castingMesh);
+    smith->set_elastic_foundation_formulation("nonlinear");
+    smith->set_appliesForce(false);
+    model.addForce(smith);
+    std::vector<Smith2018SmoothArticularContactForce*> smooth;
+    for (std::string dir : {"normal", "gradient"}) {
+        auto* f = new Smith2018SmoothArticularContactForce(
+            "smooth_" + dir, *targetMesh, *castingMesh);
+        f->set_elastic_foundation_formulation("nonlinear");
+        f->set_force_direction(dir);
+        f->set_appliesForce(false);
+        model.addForce(f);
+        smooth.push_back(f);
+    }
+    SimTK::State s = model.initSystem();
+    auto& q = jSlide->getCoordinate();
+
+    q.setValue(s, -0.001);
+    model.realizeDynamics(s);
+    const SimTK::Vec3 F = smith->calcTargetAppliedContactForce(s);
+    const SimTK::Vec3 M = smith->calcTargetAppliedContactMoment(s);
+    REQUIRE(F.norm() > 0.0);
+    for (auto* f : smooth) {
+        // Interior points of a plane: same overlap, so the same wrench (to
+        // within the softplus shift of the 1 mm overlap).
+        REQUIRE((f->getContactForce(s) - F).norm() < 1e-3 * F.norm());
+        REQUIRE((f->getContactMoment(s) - M).norm() < 1e-3 * M.norm());
+        REQUIRE(f->getContactArea(s) == Catch::Approx(4.0e-4).epsilon(1e-3));
+        REQUIRE(f->getMaxPressure(s) ==
+                Catch::Approx(smith->getCastingTotalMaxPressure(s)).epsilon(2e-3));
+    }
+
+    // Gradient mode is conservative: generalized force == -dU/dq.
+    {
+        auto* f = smooth[1];
+        const double h = 1e-7, q0 = q.getValue(s);
+        q.setValue(s, q0 + h); model.realizePosition(s);
+        const double up = f->getContactEnergy(s);
+        q.setValue(s, q0 - h); model.realizePosition(s);
+        const double um = f->getContactEnergy(s);
+        q.setValue(s, q0); model.realizeDynamics(s);
+        // The slider moves the tibia along +X; force on the tibia is -F (target).
+        const double Q = -f->getContactForce(s)[0];
+        REQUIRE(Q == Catch::Approx(-(up - um) / (2 * h)).epsilon(1e-4));
+    }
+
+    // Separated by 1 mm: (essentially) no force.
+    q.setValue(s, 0.001);
+    model.realizeDynamics(s);
+    for (auto* f : smooth) REQUIRE(f->getContactForceMagnitude(s) < 1e-6);
+
+    std::remove(targetObj.c_str());
+    std::remove(castingObj.c_str());
 }

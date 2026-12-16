@@ -114,7 +114,10 @@ The first (bounds-only, targets to 10 kN) surrogates are in `surrogates/`;
 run step 1 on them with `SURR=/work/projects/moco_walking/surrogates
 OUT=/work/projects/moco_walking/step1_smooth_vs_comak_lhs sbatch ...`.
 
-Step 1 outputs: `comparison.json` (per ligament group and contact: RMSE,
-peaks, worst error and when), `ligaments_{original,smooth}.sto`,
-`contacts.sto`, `smooth_model.osim`, and `walking_residuals_{original,smooth}`
-(.sto/.json: COMAK's solution checked for equilibrium in each model).
+Step 1 outputs: the original model against three smooth variants
+(`surrogate`, `smooth_mesh_normal`, `smooth_mesh_gradient`; the last two are
+Smith2018SmoothArticularContactForce). `comparison.json` (per ligament group,
+and per contact and variant: force magnitude and vector error, pressures,
+area, time per frame), `ligaments_{original,smooth}.sto`, `contacts.sto`,
+`<variant>_model.osim`, and `walking_residuals_<model>.sto/.json` (COMAK's
+solution checked for equilibrium in each model).

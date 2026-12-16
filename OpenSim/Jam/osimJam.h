@@ -5,6 +5,7 @@
 #include "RegisterTypes_osimJam.h"
 #include "Smith2018ContactMesh.h"
 #include "Smith2018ArticularContactForce.h"
+#include "Smith2018SmoothArticularContactForce.h"
 #include "SmoothBlankevoort1991Ligament.h"
 #include "SmoothSurrogateArticularContactForce.h"
 

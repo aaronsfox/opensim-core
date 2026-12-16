@@ -451,6 +451,7 @@ def convert_jam_model_to_smooth_moco(
     base_model_path: Path,
     surrogate_map: dict[str, Path],
     lock_upper_limb: bool = False,
+    smooth_mesh_contacts: dict[str, str] | None = None,
     external_loads_xml: Path | None = None,
     ground_contact: bool = False,
     ground_y: float = 0.0,
@@ -483,6 +484,12 @@ def convert_jam_model_to_smooth_moco(
         (useful for lower-limb-only marker sets like Scherpereel 2023).
     external_loads_xml : Path | None
         Optional OpenSim ExternalLoads XML file (e.g., force-plate GRFs).
+    smooth_mesh_contacts : dict[str, str] | None
+        Mapping from `Smith2018ArticularContactForce` name to a force direction
+        ("normal" or "gradient"): these contacts become
+        `Smith2018SmoothArticularContactForce` on the same meshes (smooth
+        elastic foundation from a precomputed distance field) instead of a
+        surrogate. A name may not be in both maps.
     smooth_ligaments : bool
         If True, replaces every `Blankevoort1991Ligament` in the ForceSet with
         `SmoothBlankevoort1991Ligament` preserving geometry path & parameters.
@@ -548,7 +555,54 @@ def convert_jam_model_to_smooth_moco(
                 "SmoothBlankevoort1991Ligament."
             )
 
-    # 2. Replace Smith2018ArticularContactForce -> SmoothSurrogateArticularContactForce
+    # 2a. Replace Smith2018ArticularContactForce -> Smith2018SmoothArticularContactForce
+    smooth_mesh_contacts = dict(smooth_mesh_contacts or {})
+    both = set(smooth_mesh_contacts) & set(effective_surrogate_map)
+    if both:
+        raise ValueError(f"Contacts given both a surrogate and a smooth mesh model: {sorted(both)}")
+    if smooth_mesh_contacts:
+        base_dir = Path(base_model_path).resolve().parent
+        replaced = []
+        for fname, direction in smooth_mesh_contacts.items():
+            idx = force_set.getIndex(fname)
+            smith = osim.Smith2018ArticularContactForce.safeDownCast(force_set.get(idx)) if idx >= 0 else None
+            if smith is None:
+                raise RuntimeError(f"'{fname}' is not a Smith2018ArticularContactForce in the model.")
+            target_mesh = osim.Smith2018ContactMesh.safeDownCast(
+                smith.getSocket("target_mesh").getConnecteeAsObject())
+            casting_mesh = osim.Smith2018ContactMesh.safeDownCast(
+                smith.getSocket("casting_mesh").getConnecteeAsObject())
+            smooth = osim.Smith2018SmoothArticularContactForce()
+            smooth.setName(fname)
+            smooth.set_elastic_foundation_formulation(smith.get_elastic_foundation_formulation())
+            smooth.set_use_lumped_contact_model(smith.get_use_lumped_contact_model())
+            smooth.set_force_direction(direction)
+            smooth.updSocket("target_mesh").setConnecteePath(target_mesh.getAbsolutePathString())
+            smooth.updSocket("casting_mesh").setConnecteePath(casting_mesh.getAbsolutePathString())
+            force_set.remove(idx)
+            model.addForce(smooth)
+            replaced.append(f"{fname} ({direction})")
+        # Keep the meshes findable when the model is saved elsewhere: store
+        # absolute paths (Smith2018ContactMesh resolves relative mesh paths
+        # against the working directory at load, not the model's folder).
+        cg_set = model.updContactGeometrySet()
+        for i in range(cg_set.getSize()):
+            mesh = osim.Smith2018ContactMesh.safeDownCast(cg_set.get(i))
+            if mesh is None:
+                continue
+            for prop in ("mesh_file", "mesh_back_file"):
+                if prop == "mesh_back_file" and mesh.getPropertyByName(prop).size() == 0:
+                    continue
+                rel = mesh.get_mesh_file() if prop == "mesh_file" else mesh.get_mesh_back_file()
+                if not rel or Path(rel).is_absolute():
+                    continue
+                for cand in (base_dir / rel, base_dir / "Geometry" / rel):
+                    if cand.exists():
+                        (mesh.set_mesh_file if prop == "mesh_file" else mesh.set_mesh_back_file)(str(cand))
+                        break
+        print(f"Converted Smith2018ArticularContactForce -> Smith2018SmoothArticularContactForce: {', '.join(replaced)}")
+
+    # 2b. Replace Smith2018ArticularContactForce -> SmoothSurrogateArticularContactForce
     if effective_surrogate_map:
         contact_names_to_remove: list[str] = []
         new_contacts: list[Any] = []
@@ -615,6 +669,7 @@ def convert_jam_model_to_smooth_moco(
     # so saved smooth Moco .osim models load cleanly without requiring external .stl meshes.
     has_smith_contact = any(
         osim.Smith2018ArticularContactForce.safeDownCast(force_set.get(i)) is not None
+        or osim.Smith2018SmoothArticularContactForce.safeDownCast(force_set.get(i)) is not None
         for i in range(force_set.getSize())
     )
     if not has_smith_contact:
