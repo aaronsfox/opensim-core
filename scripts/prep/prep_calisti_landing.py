@@ -603,7 +603,7 @@ def comak_ik_tool(osim, model: Path, functions: Path, trc: Path, out_dir: Path, 
 
 
 def comak_tool(osim, model: Path, ik_mot: Path, ext: Path, reserves: Path, out_dir: Path, trial: str,
-               t0: float, t1: float, dt: float, lowpass: float):
+               t0: float, t1: float, dt: float, lowpass: float, worst_case_tol: float):
     from run_comak_walking import build_comak
 
     r = lambda q: PurePosixPath(rel(q, out_dir))  # noqa: E731
@@ -615,6 +615,12 @@ def comak_tool(osim, model: Path, ik_mot: Path, ext: Path, reserves: Path, out_d
     # accelerations and no frame converged on the sub14 landing. Filtering the IK at
     # the marker/GRF cutoff (15 Hz) converged in 3-4 iterations.
     c.set_lowpass_filter_frequency(lowpass)
+    # With the default worst case (50) COMAK reused the previous frame's knee/PF
+    # pose when no iteration got under 50, leaving 18-200% force residuals at peak
+    # load (sub14, IC+57-75 ms). Keeping the best iteration instead left every frame
+    # under 5% (comak_residuals.py), with udot errors up to 85. The residual check
+    # run after COMAK is the acceptance test.
+    c.set_udot_worse_case_tolerance(worst_case_tol)
     return c
 
 
@@ -732,6 +738,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--comak-time-step", type=float, default=0.002, help="COMAKTool time step (s)")
     p.add_argument("--comak-lowpass", type=float, default=15.0,
                    help="COMAKTool low-pass of the IK coordinates (Hz; -1 = off, which fails on landings)")
+    p.add_argument("--comak-worst-case-tol", type=float, default=1000.0,
+                   help="COMAK udot_worse_case_tolerance: frames whose best iteration is above this "
+                        "reuse the previous frame (COMAK default 50; checked by the residuals)")
     p.add_argument("--skip-scale", action="store_true", help="Reuse the existing scaled model")
     p.add_argument("--skip-ik", action="store_true", help="Do not run standard IK")
     p.add_argument("--run-comak-sweep", action="store_true",
@@ -843,7 +852,7 @@ def main() -> None:
         comak_dir = res / "comak"
         comak_dir.mkdir(parents=True, exist_ok=True)
         ctool = comak_tool(osim, scaled, cik_dir / f"{trial}_comak_ik.mot", ext, reserves, comak_dir,
-                           trial, a0, a1, args.comak_time_step, args.comak_lowpass)
+                           trial, a0, a1, args.comak_time_step, args.comak_lowpass, args.comak_worst_case_tol)
         comak_xml = comak_dir / "comak_settings.xml"
         ctool.printToXML(str(comak_xml))
         if args.run_comak_ik:
