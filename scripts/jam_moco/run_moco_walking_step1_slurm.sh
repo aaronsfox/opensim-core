@@ -11,7 +11,7 @@
 # Moco walking, step 1: check the smooth (Moco) knee model against the COMAK
 # walking reference, before any Moco solve. Needs the COMAK walking run
 # (projects/comak_walking/results) and the walking surrogates
-# (projects/moco_walking/surrogates/{tfj,pfj}_surrogate.json, from
+# (projects/moco_walking/surrogates_traj/{tfj,pfj}_surrogate.json by default, from
 # run_surrogate_pipeline_slurm.sh). Outputs in projects/moco_walking/step1_smooth_vs_comak:
 #   1. compare_smooth_vs_comak.py: ligament and contact forces, original vs smooth
 #      model, along every COMAK frame (comparison.json, *.sto, smooth_model.osim).
@@ -27,8 +27,9 @@ SIF_IMAGE="${SIF_IMAGE:-${PWD}/opensim_jam_comak.sif}"
 JAMRES=/work/projects/comak_walking/data/jam-resources
 MODEL="${JAMRES}/models/knee_healthy/lenhart2015/lenhart2015.osim"
 COMAK=/work/projects/comak_walking/results
-SURR=/work/projects/moco_walking/surrogates
-OUT=/work/projects/moco_walking/step1_smooth_vs_comak
+# SURR: surrogates folder under /work (default: the walking-trajectory retrain)
+SURR="${SURR:-/work/projects/moco_walking/surrogates_traj}"
+OUT="${OUT:-/work/projects/moco_walking/step1_smooth_vs_comak}"
 
 for f in comak/walking_states.sto comak/walking_force.sto inputs/comak_settings.xml; do
     [[ -f "${PWD}${COMAK#/work}/${f}" ]] || { echo "Missing ${COMAK}/${f}: run the COMAK walking example first." >&2; exit 1; }

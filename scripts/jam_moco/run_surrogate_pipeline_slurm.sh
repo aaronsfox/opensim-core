@@ -31,6 +31,16 @@ NUM_SAMPLES="${NUM_SAMPLES:-15000}"
 #        contact-onset points lie on (fitted from the first PFJ run: radius 29.5 mm,
 #        scatter 2.7 mm). Contact only occurred for pf_ty < 0, i.e. angles below ~+14 deg.
 TARGET_FORCE_MAX="${TARGET_FORCE_MAX:-10000}"
+# Trajectory sampling: TRAJECTORY=<.sto/.mot with the joint's coordinates> draws
+# TRAJECTORY_FRACTION of the poses around its frames (Gaussian jitter, JITTER_STD
+# per coordinate or the sampler's 1.5 mm / 0.05 rad default); the rest are LHS
+# within the bounds. Force targeting still moves each pose along its search line.
+TRAJECTORY="${TRAJECTORY:-}"
+TRAJECTORY_FRACTION="${TRAJECTORY_FRACTION:-0.7}"
+JITTER_STD="${JITTER_STD:-}"
+# Network and training
+HIDDEN_DIMS="${HIDDEN_DIMS:-48 48}"
+EPOCHS="${EPOCHS:-1500}"
 
 if [[ "${JOINT}" == "tfj" ]]; then
     CONTACT_FORCE="/forceset/tf_contact"
@@ -68,6 +78,16 @@ if [[ -n "${TARGET_COORD}" ]]; then
     fi
 fi
 
+TRAJ_ARGS=()
+if [[ -n "${TRAJECTORY}" ]]; then
+    TRAJ_ARGS=(--trajectory "${TRAJECTORY}" --trajectory-fraction "${TRAJECTORY_FRACTION}")
+    if [[ -n "${JITTER_STD}" ]]; then
+        read -r -a _J <<< "${JITTER_STD}"
+        TRAJ_ARGS+=(--jitter-std "${_J[@]}")
+    fi
+fi
+read -r -a HIDDEN_ARR <<< "${HIDDEN_DIMS}"
+
 export OPENBLAS_NUM_THREADS=1
 export OMP_NUM_THREADS=1
 
@@ -75,6 +95,7 @@ export OMP_NUM_THREADS=1
 mkdir -p "${PWD}${OUT_DIR#/work}"
 echo "Model: ${MODEL_FILE}"
 echo "Bounds: ${BOUNDS_JSON}"
+echo "Trajectory: ${TRAJECTORY:-none} (fraction ${TRAJECTORY_FRACTION}); targets up to ${TARGET_FORCE_MAX} N; network ${HIDDEN_DIMS}, ${EPOCHS} epochs"
 echo "Output: ${OUT_DIR} (image ${SIF_IMAGE})"
 
 echo "=== Stage 1 (${JOINT}): Parallel 6-DOF sampling with Smith2018ArticularContactForce ==="
@@ -87,13 +108,14 @@ apptainer exec --bind "${PWD}:/work" "${SIF_IMAGE}" \
         --num-samples "${NUM_SAMPLES}" \
         --workers "${SLURM_CPUS_PER_TASK}" \
         ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} \
+        ${TRAJ_ARGS[@]+"${TRAJ_ARGS[@]}"} \
         --output "${SAMPLES_OUT}"
 
 echo "=== Stage 2 (${JOINT}): Train C-infinity tanh-MLP surrogate & export JSON ==="
 apptainer exec --bind "${PWD}:/work" "${SIF_IMAGE}" \
     python3 /work/scripts/jam_moco/train_surrogate_contact.py \
         --datasets "${SAMPLES_OUT}" \
-        --hidden-dims 48 48 \
-        --epochs 1500 \
+        --hidden-dims "${HIDDEN_ARR[@]}" \
+        --epochs "${EPOCHS}" \
         --max-force "${MAX_FORCE}" \
         --output "${SURROGATE_OUT}"

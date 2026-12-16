@@ -85,22 +85,34 @@ scaling), so its surrogates must be trained on that model.
 
 ```
 projects/moco_walking/
-  surrogates/              tfj_ / pfj_ samples (.npz) and surrogates (.json)
+  surrogates/              first surrogates: bounds-only sampling, targets to 10 kN
+  surrogates_traj/         surrogates sampled around the COMAK walking solution
   step1_smooth_vs_comak/   smooth model vs COMAK along the COMAK frames
 ```
 
-Step 1 (smooth model equivalence), from the repository root on the HPC:
+Step 1 (smooth model equivalence), from the repository root on the HPC.
+Surrogates are trained around the COMAK walking solution (80% of poses within
+jitter of its frames, 20% Latin hypercube in the bounds), with contact force
+targets up to walking-level loads:
 
 ```
-JOINT=tfj MODEL_FILE=/work/projects/comak_walking/data/jam-resources/models/knee_healthy/lenhart2015/lenhart2015.osim \
+M=/work/projects/comak_walking/data/jam-resources/models/knee_healthy/lenhart2015/lenhart2015.osim
+T=/work/projects/comak_walking/results/comak/walking_values.sto
+JOINT=tfj MODEL_FILE=$M TRAJECTORY=$T TRAJECTORY_FRACTION=0.8 NUM_SAMPLES=20000 \
   BOUNDS_JSON=/work/scripts/jam_moco/configs/lenhart2015_walking_tfj_bounds.json \
-  OUT_DIR=/work/projects/moco_walking/surrogates SIF_IMAGE=$PWD/opensim_jam_comak.sif \
-  sbatch scripts/jam_moco/run_surrogate_pipeline_slurm.sh
-JOINT=pfj MODEL_FILE=/work/projects/comak_walking/data/jam-resources/models/knee_healthy/lenhart2015/lenhart2015.osim \
-  OUT_DIR=/work/projects/moco_walking/surrogates SIF_IMAGE=$PWD/opensim_jam_comak.sif \
-  sbatch scripts/jam_moco/run_surrogate_pipeline_slurm.sh
+  TARGET_FORCE_MAX=4000 MAX_FORCE=8000 HIDDEN_DIMS="64 64" EPOCHS=3000 \
+  OUT_DIR=/work/projects/moco_walking/surrogates_traj SIF_IMAGE=$PWD/opensim_jam_comak.sif \
+  sbatch --time=06:00:00 scripts/jam_moco/run_surrogate_pipeline_slurm.sh
+JOINT=pfj MODEL_FILE=$M TRAJECTORY=$T TRAJECTORY_FRACTION=0.8 NUM_SAMPLES=20000 \
+  TARGET_FORCE_MAX=2500 MAX_FORCE=6000 HIDDEN_DIMS="64 64" EPOCHS=3000 \
+  OUT_DIR=/work/projects/moco_walking/surrogates_traj SIF_IMAGE=$PWD/opensim_jam_comak.sif \
+  sbatch --time=06:00:00 scripts/jam_moco/run_surrogate_pipeline_slurm.sh
 sbatch scripts/jam_moco/run_moco_walking_step1_slurm.sh      # after both finish
 ```
+
+The first (bounds-only, targets to 10 kN) surrogates are in `surrogates/`;
+run step 1 on them with `SURR=/work/projects/moco_walking/surrogates
+OUT=/work/projects/moco_walking/step1_smooth_vs_comak_lhs sbatch ...`.
 
 Step 1 outputs: `comparison.json` (per ligament group and contact: RMSE,
 peaks, worst error and when), `ligaments_{original,smooth}.sto`,
