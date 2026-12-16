@@ -18,7 +18,9 @@ class ScaleSet;
  *
  * Compared with the piecewise Blankevoort (1991) formulation, enabling
  * `enable_smooth_transitions` removes:
- *   1. The C^2 curvature jump at strain = 0 and strain = 2 * transition_strain.
+ *   1. The C^2 curvature jump at strain = 0 and strain = transition_strain.
+ * The force-strain curve follows OpenSim's Blankevoort1991Ligament: toe
+ * region F = k e^2 / (2 e_t) for 0 < e < e_t, then F = k (e - e_t / 2).
  *   2. The C^0 force discontinuities caused by gating viscous damping with
  *      (strain > 0) and (strain_rate > 0).
  * As in opensim-jam, damping acts only while the ligament is taut and
@@ -50,8 +52,9 @@ public:
         "Default is 1000.0.");
 
     OpenSim_DECLARE_PROPERTY(transition_strain, double,
-        "Strain parameter e_t where the toe region transitions to linear at "
-        "2 * e_t (unitless). Default is 0.03 (linear above 6% strain).");
+        "Strain e_t at which the toe region ends and the linear region "
+        "starts, as in OpenSim's Blankevoort1991Ligament (unitless). Default "
+        "is 0.03.");
 
     OpenSim_DECLARE_PROPERTY(slack_length, double,
         "Zero-load reference length of the ligament (m). Default is 0.03.");
@@ -66,7 +69,7 @@ public:
 
     OpenSim_DECLARE_PROPERTY(strain_smoothing_width, double,
         "Characteristic strain width (unitless) for tanh/softplus transitions "
-        "around strain = 0 and 2 * transition_strain. Default is 0.002.");
+        "around strain = 0 and transition_strain. Default is 0.002.");
 
     OpenSim_DECLARE_PROPERTY(force_smoothing_width, double,
         "DEPRECATED, unused. Formerly the softplus width (N) of a tension "

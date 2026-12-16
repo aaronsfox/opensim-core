@@ -3,7 +3,7 @@ Verification & surrogate-export prototype for OpenSim-JAM-Moco smooth forces.
 
 1. Verifies SmoothBlankevoort1991Ligament against piecewise Blankevoort (1991):
    - Asymptotic agreement in slack, toe, and linear regimes
-   - C^0, C^1, and C^2 continuity across strain = 0 and strain = 2 * e_t
+   - C^0, C^1, and C^2 continuity across strain = 0 and strain = e_t
    - Damping only while taut and lengthening (as in opensim-jam), with the
      piecewise strain-rate kink at strain_rate = 0 replaced by a smooth gate
 2. Demonstrates training a compact C-infinity tanh-MLP surrogate on synthetic
@@ -43,15 +43,15 @@ def blankevoort_spring_piecewise(strain: np.ndarray, k: float, et: float) -> np.
     return np.where(
         e <= 0.0,
         0.0,
-        np.where(e < 2.0 * et, 0.25 * k * (e ** 2) / et, k * (e - et)),
+        np.where(e < et, 0.5 * k * (e ** 2) / et, k * (e - 0.5 * et)),
     )
 
 
 def blankevoort_spring_smooth(strain: np.ndarray, k: float, et: float, w: float) -> np.ndarray:
     e = np.asarray(strain, dtype=float)
     s0 = smooth_positive(e, w)
-    s2 = smooth_positive(e - 2.0 * et, w)
-    return 0.25 * (k / et) * (s0 ** 2 - s2 ** 2)
+    s1 = smooth_positive(e - et, w)
+    return 0.5 * (k / et) * (s0 ** 2 - s1 ** 2)
 
 
 def blankevoort_total_piecewise(

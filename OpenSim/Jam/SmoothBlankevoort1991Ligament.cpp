@@ -113,25 +113,25 @@ double SmoothBlankevoort1991Ligament::calcSpringForceFromStrain(
     double strain) const {
     const double k = get_linear_stiffness();
     const double et = get_transition_strain();
-    const double two_et = 2.0 * et;
-
+    // Same convention as OpenSim's Blankevoort1991Ligament: the toe region
+    // ends at e_t (F = k e^2 / (2 e_t)), then F = k (e - e_t / 2).
     if (!get_enable_smooth_transitions()) {
         if (strain <= 0.0) {
             return 0.0;
-        } else if (strain < two_et) {
-            return 0.25 * k * (strain * strain) / et;
+        } else if (strain < et) {
+            return 0.5 * k * (strain * strain) / et;
         } else {
-            return k * (strain - et);
+            return k * (strain - 0.5 * et);
         }
     }
 
     // Globally C-infinity, convex, strictly increasing identity:
-    //   f_spring(e) = (k / (4 * et)) * [ softplus_w(e)^2 - softplus_w(e - 2*et)^2 ]
+    //   f_spring(e) = (k / (2 * et)) * [ softplus_w(e)^2 - softplus_w(e - et)^2 ]
     // Matches Blankevoort (1991) asymptotically in slack, toe, and linear regimes.
     const double w = get_strain_smoothing_width();
     const double s0 = smoothPositive(strain, w);
-    const double s2 = smoothPositive(strain - two_et, w);
-    return 0.25 * (k / et) * (s0 * s0 - s2 * s2);
+    const double s1 = smoothPositive(strain - et, w);
+    return 0.5 * (k / et) * (s0 * s0 - s1 * s1);
 }
 
 double SmoothBlankevoort1991Ligament::calcDampingForceFromStrainAndRate(
