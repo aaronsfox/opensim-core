@@ -125,10 +125,16 @@ solution checked for equilibrium in each model).
 Step 2 (Moco COMAK replica, `scripts/jam_moco/moco_comak_replica.py`,
 `run_moco_walking_replica_slurm.sh`): the COMAK walking solve rebuilt in Moco
 from the same comak_settings.xml (path actuators with F = a Fmax, volume-weighted
-a^2, reserves x1000, prescribed coordinates tracked with near-free actuators,
-primary q/u/udot tracked, secondary udot^2 penalised, smooth ligaments and
-smooth mesh contact in normal mode), started from the COMAK solution.
-`MODE=check` writes `step2_replica_check/` (inertia_check.json: the inertia force
-COMAK's quasi-static assumption drops; guess evaluation). `MODE=solve` writes
-`step2_replica/` (replica_solution.sto, replica_outputs.sto, replica_summary.json).
+a^2, reserves, pelvis/subt_r/mtp_r tracked with near-free actuators, primary
+q/u/udot tracked, secondary udot^2 penalised, smooth ligaments and smooth mesh
+contact in normal mode), started from the COMAK solution. The full 52-coordinate
+replica with COMAK's 1000*tau^2 reserves did not converge (objective ~1e6 at the
+start, infeasibility oscillating), so the default is condensed: left leg,
+lumbar, neck and arms welded (24 coordinates), reserves cost (tau/10 N)^2, 60
+mesh intervals. `--no-weld`, `--reserve-optimal-force 1 --reserve-weight comak`
+and `--mesh-intervals 0` restore each COMAK setting.
+`MODE=check` writes `step2_replica_condensed_check/` (inertia_check.json: the
+inertia force COMAK's quasi-static assumption drops; guess evaluation).
+`MODE=solve` writes `step2_replica_condensed/` (replica_solution.sto,
+replica_outputs.sto, replica_summary.json).
 Plot locally with `scripts/jam_moco/plot_replica_vs_comak.py`.

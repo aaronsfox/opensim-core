@@ -6,14 +6,31 @@ same comak_settings.xml, and solves it starting from the COMAK solution:
   COMAK                                     Moco
   muscle force = a * Fmax (a in [0.01, 1])  PathActuators (optimal force = Fmax)
   sum V_norm * a^2                          MocoControlGoal, per-muscle weight V_norm
-  reserves (1 N) x 1000                     CoordinateActuators on the COMAK coords, weight 1000
-  prescribed coords: equations ignored      near-free CoordinateActuators + tight tracking
-                                            (no joints welded: full skeleton as in COMAK)
+  reserves (1 N) x 1000                     CoordinateActuators on the COMAK coords, rescaled
+                                            (optimal force 10 N, weight 1: see below)
+  prescribed coords: equations ignored      pelvis (6), subt_r, mtp_r: near-free
+                                            CoordinateActuators + tight tracking;
+                                            left leg, lumbar, neck, arms: welded
   primary udot = IK udot                    q/u tracking + MocoOutputTrackingGoal on acceleration
   secondary udot = 0 (quasi-static)         implicit dynamics + MocoOutputGoal on acceleration^2
   contact_energy_weight = 0                 no contact energy term
   Smith2018 contact, Blankevoort ligaments  Smith2018SmoothArticularContactForce (normal),
                                             SmoothBlankevoort1991Ligament
+
+Condensed model (default): every joint that carries no COMAK coordinate and
+is not the pelvis, subtalar_r or mtp_r is welded at its default pose (52 -> 24
+coordinates). All muscles, ligaments and contacts are on the right leg, so the
+right-leg equations are unchanged: the pelvis still moves as in COMAK, and the
+welded segments' mass and the left-foot loads (applied at their ground points)
+only change the pelvis residuals, whose equations COMAK ignores too. --no-weld
+keeps the full skeleton.
+
+Reserves: COMAK charges 1000 * tau^2 (tau in N or N*m). In one coupled
+collocation problem that makes the start (reserves up to ~50 N) cost ~1e6 and
+IPOPT trades infeasibility against it without converging, so by default the
+reserves cost (tau / 10)^2: still far above the muscles per newton, but 1e5
+lower than COMAK. --reserve-optimal-force 1 --reserve-weight 1000 restores
+COMAK's penalty (e.g. as a second stage with --guess).
 
 Every reference (q, u, udot of the primary and prescribed coordinates) comes
 from COMAK's own <prefix>_states.sto, so the replica tracks exactly what COMAK
@@ -48,6 +65,12 @@ REPO = HERE.parents[1]
 sys.path.insert(0, str(HERE / "studies"))
 
 TRANSLATIONAL = re.compile(r"(_tx|_ty|_tz)(_r|_l)?$|^pelvis_t[xyz]$|^pf_l_t[xy]$")
+
+
+def is_free(m, coord: str) -> bool:
+    """True if the coordinate exists in the model (not welded) and is unlocked."""
+    cs = m.getCoordinateSet()
+    return cs.contains(coord) and not cs.get(coord).getDefaultLocked()
 
 
 def is_translation(coord: str) -> bool:
@@ -111,6 +134,53 @@ def muscle_volumes(base_model_path: Path) -> dict[str, float]:
     return {k: v / vmax for k, v in vols.items()}
 
 
+def joints_to_weld(model, cfg: dict, keep_joints: list[str]) -> list[str]:
+    """Joints with unlocked coordinates, none of them a COMAK primary or
+    secondary coordinate, that are not attached to ground or listed in
+    keep_joints: the left leg, lumbar, neck and arms."""
+    comak = set(cfg["primary"]) | set(cfg["secondary"])
+    model.finalizeConnections()
+    weld = []
+    js = model.getJointSet()
+    for i in range(js.getSize()):
+        j = js.get(i)
+        coords = [j.get_coordinates(k) for k in range(j.numCoordinates())]
+        names = {c.getName() for c in coords if not c.getDefaultLocked()}
+        if not names or names & comak or j.getName() in keep_joints:
+            continue
+        if j.getParentFrame().findBaseFrame().getName() == "ground":
+            continue
+        weld.append(j.getName())
+    return weld
+
+
+def weld_joints(model, names: list[str]) -> None:
+    """Replace each named joint by a WeldJoint at the joint's default pose
+    (coordinates = 0), keeping the same parent and child bodies and frame
+    offsets. (ModelFactory::replaceJointWithWeldJoint assumes both joint
+    frames are PhysicalOffsetFrames and crashes on joints attached directly
+    to bodies, as in the Lenhart model.)"""
+    import opensim as osim
+    for name in names:
+        model.finalizeConnections()
+        js = model.updJointSet()
+        j = js.get(name)
+        ends = []
+        for frame in (j.getParentFrame(), j.getChildFrame()):
+            base = frame.findBaseFrame()
+            X = frame.findTransformInBaseFrame()
+            path = base.getAbsolutePathString()
+            ends.append((path, osim.Vec3(X.p()), X.R().convertRotationToBodyFixedXYZ()))
+        del j, frame, base
+        js.remove(js.getIndex(name))
+        def body(path):
+            return model.getGround() if path == "/ground" else \
+                model.getBodySet().get(path.split("/")[-1])
+        (pp, pl, po), (cp, cl, co) = ends
+        model.addJoint(osim.WeldJoint(name, body(pp), pl, po, body(cp), cl, co))
+    model.finalizeConnections()
+
+
 def build_model(cfg: dict, args, out: Path):
     import opensim as osim
     from moco_jam_utils import convert_jam_model_to_smooth_moco
@@ -124,6 +194,8 @@ def build_model(cfg: dict, args, out: Path):
         include_pelvis_residuals=False,
         add_coordinate_actuators=False,
     )
+    welded = [] if args.no_weld else joints_to_weld(model, cfg, args.keep_joints)
+    weld_joints(model, welded)
     proc = osim.ModelProcessor(model)
     proc.append(osim.ModOpReplaceMusclesWithPathActuators())
     proc.append(osim.ModOpAddExternalLoads(str(cfg["external_loads"])))
@@ -150,7 +222,7 @@ def build_model(cfg: dict, args, out: Path):
         act = osim.CoordinateActuator(name)
         if name in comak_coords:
             act.setName(f"{name}_reserve")
-            act.setOptimalForce(1.0)  # as lenhart2015_reserve_actuators.xml
+            act.setOptimalForce(args.reserve_optimal_force)
             act.setMinControl(-args.reserve_bound)
             act.setMaxControl(args.reserve_bound)
         else:
@@ -166,8 +238,11 @@ def build_model(cfg: dict, args, out: Path):
                [cs.get(i).getName() for i in range(cs.getSize())]]
     if missing:
         raise RuntimeError(f"COMAK coordinates missing from the model: {missing}")
-    print(f"Replica model: {n_musc} PathActuators, {len(comak_coords)} reserves, "
-          f"{len(free)} near-free actuators on prescribed coordinates", flush=True)
+    n_coord = sum(not cs.get(i).getDefaultLocked() for i in range(cs.getSize()))
+    print(f"Replica model: {n_coord} coordinates ({len(welded)} joints welded: "
+          f"{', '.join(welded) or 'none'})\n  {n_musc} PathActuators, {len(comak_coords)} "
+          f"reserves, {len(free)} near-free actuators on prescribed coordinates "
+          f"({', '.join(free)})", flush=True)
     m.printToXML(str(out / "replica_model.osim"))
     return m, free
 
@@ -246,8 +321,8 @@ def inertia_check(m, cfg, ref: ComakReference, out: Path) -> dict:
     qdd_abs = {c: [] for c in sec}
     for r, t in enumerate(ref.t):
         for c, q in ref.q.items():
-            co = cs.get(c)
-            if not co.getDefaultLocked():
+            if is_free(m, c):
+                co = cs.get(c)
                 co.setValue(s, float(q[r]), False)
                 co.setSpeedValue(s, float(ref.u[c][r]))
         m.realizeVelocity(s)
@@ -292,7 +367,7 @@ def build_study(m, free: list[str], cfg: dict, ref: ComakReference, args):
 
     # Bounds: references +/- margins, COMAK secondary range +/- margins.
     for c, path in ref.path.items():
-        if c not in ref.q or m.getCoordinateSet().get(c).getDefaultLocked():
+        if c not in ref.q or not is_free(m, c):
             continue
         q = ref.q[c]
         tr = is_translation(c)
@@ -316,7 +391,7 @@ def build_study(m, free: list[str], cfg: dict, ref: ComakReference, args):
         elif f.getName().endswith("_reserve"):
             effort.setWeightForControl(
                 f.getAbsolutePathString(),
-                cfg["reserve_weight"] if args.reserve_weight is None else args.reserve_weight)
+                cfg["reserve_weight"] if args.reserve_weight == "comak" else float(args.reserve_weight))
         elif f.getName().endswith("_prescribed"):
             effort.setWeightForControl(f.getAbsolutePathString(), args.prescribed_effort_weight)
     problem.addGoal(effort)
@@ -384,7 +459,7 @@ def comak_guess(solver, m, free: list[str], cfg: dict, ref: ComakReference):
     guess = solver.createGuess("bounds")
     cols = {}
     for c, path in ref.path.items():
-        if c in ref.q and not m.getCoordinateSet().get(c).getDefaultLocked():
+        if c in ref.q and is_free(m, c):
             cols[f"{path}/value"] = ref.q[c]
             cols[f"{path}/speed"] = ref.u[c]
     guess.insertStatesTrajectory(ref.table(cols), True)
@@ -395,7 +470,7 @@ def comak_guess(solver, m, free: list[str], cfg: dict, ref: ComakReference):
         if osim.PathActuator.safeDownCast(f) is not None and name in ref.act:
             ctrl[path] = np.clip(ref.act[name], 0.0, 1.0)
         elif name.endswith("_reserve") and name in ref.force:
-            ctrl[path] = ref.force[name]  # optimal force 1 N
+            ctrl[path] = ref.force[name] / osim.CoordinateActuator.safeDownCast(f).getOptimalForce()
         elif name.endswith("_prescribed"):
             ctrl[path] = np.zeros_like(ref.t)
     guess.insertControlsTrajectory(ref.table(ctrl), True)
@@ -528,13 +603,13 @@ def parse_args():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--settings", type=Path,
                     default=REPO / "projects/comak_walking/results/inputs/comak_settings.xml")
-    ap.add_argument("--out", type=Path, default=REPO / "projects/moco_walking/step2_replica")
+    ap.add_argument("--out", type=Path, default=REPO / "projects/moco_walking/step2_replica_condensed")
     ap.add_argument("--start", type=float, default=None, help="default: COMAK start_time")
     ap.add_argument("--stop", type=float, default=None, help="default: COMAK stop_time")
     ap.add_argument("--contacts", nargs="+", default=["tf_contact", "pf_contact"])
     ap.add_argument("--force-direction", choices=["normal", "gradient"], default="normal")
-    ap.add_argument("--mesh-intervals", type=int, default=None,
-                    help="default: one interval per COMAK frame")
+    ap.add_argument("--mesh-intervals", type=int, default=60,
+                    help="0 = one interval per COMAK frame (120 for walking); default 60")
     ap.add_argument("--threads", type=int, default=8)
     ap.add_argument("--max-iterations", type=int, default=3000)
     ap.add_argument("--convergence-tol", type=float, default=1e-3)
@@ -542,9 +617,15 @@ def parse_args():
     ap.add_argument("--linear-solver", default="auto")
     ap.add_argument("--activation-lower-bound", type=float, default=0.01, help="COMAK default")
     ap.add_argument("--reserve-bound", type=float, default=250.0)
-    ap.add_argument("--reserve-weight", type=float, default=None,
-                    help="override COMAK's non_muscle_actuator_weight (e.g. a low value for "
-                         "a first stage, then rerun with --guess at the COMAK weight)")
+    ap.add_argument("--reserve-optimal-force", type=float, default=10.0,
+                    help="reserve optimal force (COMAK: 1)")
+    ap.add_argument("--reserve-weight", default="1",
+                    help="reserve effort weight; 'comak' = COMAK's non_muscle_actuator_weight "
+                         "(1000). Cost = weight * (tau / optimal force)^2")
+    ap.add_argument("--no-weld", action="store_true",
+                    help="keep the full skeleton (no joints welded)")
+    ap.add_argument("--keep-joints", nargs="*", default=["subtalar_r", "mtp_r"],
+                    help="joints without COMAK coordinates that are not welded")
     ap.add_argument("--prescribed-force", type=float, default=1000.0)
     ap.add_argument("--prescribed-effort-weight", type=float, default=1e-3)
     ap.add_argument("--primary-weight", type=float, default=1e4)
@@ -591,7 +672,7 @@ def main():
           f"primary {cfg['primary']}\n  secondary {cfg['secondary']}", flush=True)
 
     ref = ComakReference(cfg, start, stop)
-    if args.mesh_intervals is None:
+    if not args.mesh_intervals:
         args.mesh_intervals = len(ref.t) - 1
     m, free = build_model(cfg, args, out)
     summary = dict(settings=str(args.settings), start=start, stop=stop,

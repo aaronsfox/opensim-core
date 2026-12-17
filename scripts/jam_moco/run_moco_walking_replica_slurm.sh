@@ -15,19 +15,20 @@
 #               (IPOPT iteration 0); quick, run it first.
 #   MODE=solve  full solve (default).
 #
-# Results go to ${OUT} (default projects/moco_walking/step2_replica, or
-# step2_replica_check for MODE=check). Plots are made locally afterwards:
-#   python scripts/jam_moco/plot_replica_vs_comak.py projects/moco_walking/step2_replica
+# Condensed replica by default: left leg, lumbar, neck and arms welded (24
+# coordinates), reserves cost (tau/10 N)^2, 60 mesh intervals. --no-weld keeps
+# the full skeleton; --reserve-optimal-force 1 --reserve-weight comak restores
+# COMAK's 1000*tau^2; --mesh-intervals 0 uses one interval per COMAK frame.
+#
+# Results go to ${OUT} (default projects/moco_walking/step2_replica_condensed, or
+# step2_replica_condensed_check for MODE=check). Plots are made locally afterwards:
+#   python scripts/jam_moco/plot_replica_vs_comak.py projects/moco_walking/step2_replica_condensed
 #
 # Examples:
-#   sbatch --export=ALL,MODE=check --time=02:00:00 scripts/jam_moco/run_moco_walking_replica_slurm.sh
 #   sbatch scripts/jam_moco/run_moco_walking_replica_slurm.sh
-#   sbatch --export=ALL,EXTRA_ARGS="--secondary-accel-weight 0" scripts/jam_moco/run_moco_walking_replica_slurm.sh
-#
-# Two-stage solve (low reserve weight first, then COMAK's 1000 from that result):
-#   sbatch --export=ALL,OUT=/work/projects/moco_walking/step2_replica_stageA,EXTRA_ARGS="--reserve-weight 1" \
-#       scripts/jam_moco/run_moco_walking_replica_slurm.sh
-#   sbatch --export=ALL,EXTRA_ARGS="--guess /work/projects/moco_walking/step2_replica_stageA/replica_solution.sto" \
+#   sbatch --export=ALL,MODE=check --time=02:00:00 scripts/jam_moco/run_moco_walking_replica_slurm.sh
+#   # second stage at COMAK's reserve penalty and mesh, from the first solution:
+#   sbatch --export=ALL,OUT=/work/projects/moco_walking/step2_replica_comak_weights,EXTRA_ARGS="--guess /work/projects/moco_walking/step2_replica_condensed/replica_solution.sto --reserve-optimal-force 1 --reserve-weight comak --mesh-intervals 0" \
 #       scripts/jam_moco/run_moco_walking_replica_slurm.sh
 
 set -euo pipefail
@@ -37,10 +38,10 @@ MODE="${MODE:-solve}"
 SIF_IMAGE="${SIF_IMAGE:-${PWD}/opensim_jam_comak.sif}"
 SETTINGS="${SETTINGS:-/work/projects/comak_walking/results/inputs/comak_settings.xml}"
 if [[ "${MODE}" == "check" ]]; then
-    OUT="${OUT:-/work/projects/moco_walking/step2_replica_check}"
+    OUT="${OUT:-/work/projects/moco_walking/step2_replica_condensed_check}"
     MODE_ARGS=(--check-only)
 else
-    OUT="${OUT:-/work/projects/moco_walking/step2_replica}"
+    OUT="${OUT:-/work/projects/moco_walking/step2_replica_condensed}"
     MODE_ARGS=()
 fi
 THREADS="${SLURM_CPUS_PER_TASK:-8}"
