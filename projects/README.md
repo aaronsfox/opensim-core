@@ -122,6 +122,10 @@ area, time per frame), `ligaments_{original,smooth}.sto`, `contacts.sto`,
 `<variant>_model.osim`, and `walking_residuals_<model>.sto/.json` (COMAK's
 solution checked for equilibrium in each model).
 
+~~Step 2~~ (abandoned 2026-12-17, kept as a record: the replica's pinned kinematics,
+quasi-static secondaries and stiff contact made one coupled collocation problem that
+would not converge in reasonable time, full or condensed; phase 3 already shows the
+smooth models reproduce COMAK, so the work moved to step 3, relaxed-dynamics tracking.)
 Step 2 (Moco COMAK replica, `scripts/jam_moco/moco_comak_replica.py`,
 `run_moco_walking_replica_slurm.sh`): the COMAK walking solve rebuilt in Moco
 from the same comak_settings.xml (path actuators with F = a Fmax, volume-weighted
