@@ -165,7 +165,7 @@ public:
             "(default), every acceleration is weighted equally, as scaled "
             "variables. If not empty, only the listed coordinates are "
             "penalized, each by implicit_multibody_accelerations_weight times "
-            "its weight, using the unscaled accelerations (rad/s^2 or m/s^2)."),
+            "its weight, using the unscaled accelerations (rad/s^2 or m/s^2).");
     OpenSim_DECLARE_PROPERTY(minimize_implicit_auxiliary_derivatives, bool,
             "Minimize the integral of the squared derivative continuous "
             "variables for components with implicit auxiliary dynamics. "
