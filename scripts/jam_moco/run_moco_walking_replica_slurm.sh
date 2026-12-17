@@ -29,8 +29,6 @@
 #       scripts/jam_moco/run_moco_walking_replica_slurm.sh
 #   sbatch --export=ALL,EXTRA_ARGS="--guess /work/projects/moco_walking/step2_replica_stageA/replica_solution.sto" \
 #       scripts/jam_moco/run_moco_walking_replica_slurm.sh
-# Every 10 iterations the current iterate is written to the output folder
-# (MocoCasADiSolver trajectories), so a job that times out can be restarted with --guess.
 
 set -euo pipefail
 mkdir -p logs

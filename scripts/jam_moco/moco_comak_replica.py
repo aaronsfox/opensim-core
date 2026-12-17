@@ -373,8 +373,7 @@ def build_study(m, free: list[str], cfg: dict, ref: ComakReference, args):
     # Knee/patella positions (mm bounds, in m) and actuator controls (tens to
     # hundreds) differ by ~1e5 in scale; scale every variable to its bounds.
     solver.set_scale_variables_using_bounds(args.scale_variables)
-    # Write the current iterate every N iterations, so a job that runs out of
-    # time still leaves a trajectory to inspect or restart from (--guess).
+    # Optionally write the current iterate every N iterations (off by default).
     solver.set_output_interval(args.output_interval)
     return study, solver
 
@@ -570,8 +569,8 @@ def parse_args():
                     help="fill only the prescribed-coordinate actuators, leave reserves at COMAK's")
     ap.add_argument("--no-scale-variables", dest="scale_variables", action="store_false",
                     help="do not scale the NLP variables by their bounds")
-    ap.add_argument("--output-interval", type=int, default=10,
-                    help="write the current iterate every N iterations (0 = off)")
+    ap.add_argument("--output-interval", type=int, default=0,
+                    help="write the current iterate every N iterations (default 0 = off)")
     ap.add_argument("--check-only", action="store_true")
     ap.add_argument("--skip-inertia-check", action="store_true")
     return ap.parse_args()
