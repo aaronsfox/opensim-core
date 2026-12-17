@@ -86,6 +86,16 @@ public:
     void setImplicitMultibodyAccelerationsWeight(double weight) {
         m_implicitMultibodyAccelerationsWeight = weight;
     }
+    /// One weight per acceleration variable; empty: all weighted equally
+    /// (on scaled variables). Non-empty: weights apply to the unscaled
+    /// accelerations.
+    const std::vector<double>& getImplicitMultibodyAccelerationWeights()
+            const {
+        return m_implicitMultibodyAccelerationWeights;
+    }
+    void setImplicitMultibodyAccelerationWeights(std::vector<double> w) {
+        m_implicitMultibodyAccelerationWeights = std::move(w);
+    }
     void setImplicitAuxiliaryDerivativeBounds(Bounds bounds) {
         m_implicitAuxiliaryDerivativeBounds = bounds;
     }
@@ -221,6 +231,7 @@ private:
     double m_lagrangeMultiplierWeight = 1.0;
     bool m_minimizeImplicitMultibodyAccelerations = false;
     double m_implicitMultibodyAccelerationsWeight = 1.0;
+    std::vector<double> m_implicitMultibodyAccelerationWeights;
     bool m_minimizeImplicitAuxiliaryDerivatives = false;
     double m_implicitAuxiliaryDerivativesWeight = 1.0;
     bool m_minimizeStateProjection = true;

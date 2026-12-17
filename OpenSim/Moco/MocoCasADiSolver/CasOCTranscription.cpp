@@ -860,11 +860,25 @@ void Transcription::setObjectiveAndEndpointConstraints() {
     // Minimize generalized accelerations.
     if (minimizeAccelerations) {
         const auto& numAccels = m_problem.getNumAccelerations();
-        const auto accels = m_scaledVars[derivatives](
-                Slice(0, numAccels), Slice());
         const double accelWeight =
                 m_solver.getImplicitMultibodyAccelerationsWeight();
-        MX integrandTraj = MX::sum1(MX::sq(accels));
+        const auto& perAccelWeights =
+                m_solver.getImplicitMultibodyAccelerationWeights();
+        MX integrandTraj;
+        if (perAccelWeights.empty()) {
+            const auto accels = m_scaledVars[derivatives](
+                    Slice(0, numAccels), Slice());
+            integrandTraj = MX::sum1(MX::sq(accels));
+        } else {
+            OPENSIM_THROW_IF((int)perAccelWeights.size() != numAccels,
+                    OpenSim::Exception,
+                    "Expected {} implicit multibody acceleration weights, "
+                    "got {}.", numAccels, perAccelWeights.size());
+            const auto accels = m_unscaledVars[derivatives](
+                    Slice(0, numAccels), Slice());
+            const MX w = MX(DM(perAccelWeights));
+            integrandTraj = MX::mtimes(w.T(), MX::sq(accels));
+        }
         m_objectiveTerms(iterm++) = accelWeight * m_duration *
                        dot(quadCoeffs.T(), integrandTraj);
     }

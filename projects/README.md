@@ -142,3 +142,17 @@ inertia force COMAK's quasi-static assumption drops; guess evaluation).
 `MODE=solve` writes `step2_replica_condensed/` (replica_solution.sto,
 replica_outputs.sto, replica_summary.json).
 Plot locally with `scripts/jam_moco/plot_replica_vs_comak.py`.
+
+Step 3 (plan phase 5a, relaxed-dynamics tracking, `scripts/jam_moco/moco_walking_tracking.py`,
+`run_moco_walking_tracking_slurm.sh`): one Moco trajectory over the COMAK window
+(60 intervals) with COMAK's muscle model and cost (path actuators, F = a Fmax,
+volume-weighted a^2), the 24-coordinate model (left leg, lumbar, neck, arms
+welded), primary coordinates tracked (weight 1000) and pelvis/subt_r/mtp_r
+tracked (100) with near-free residuals, reserves on the 5 primary coordinates
+only ((tau/10)^2), and the 11 secondary knee/patella coordinates free (full
+implicit dynamics, no tracking or reserves) with a light udot^2 penalty on
+them alone (MocoCasADiSolver per-coordinate implicit acceleration weights,
+added on this branch: needs a container rebuild). Writes
+`step3_tracking_5a/` (tracking_solution.sto, tracking_outputs.sto,
+tracking_summary.json, which flags secondaries on their bounds). Plot with
+`plot_replica_vs_comak.py <dir> --solution tracking_solution.sto --outputs tracking_outputs.sto`.

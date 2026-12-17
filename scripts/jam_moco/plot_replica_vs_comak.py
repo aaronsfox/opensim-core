@@ -90,6 +90,8 @@ def main():
     ap.add_argument("--prefix", default="walking")
     ap.add_argument("--step1", type=Path, default=REPO / "projects/moco_walking/step1_smooth_vs_comak")
     ap.add_argument("--solution", default="replica_solution.sto")
+    ap.add_argument("--outputs", default="replica_outputs.sto",
+                    help="outputs file (tracking_outputs.sto for moco_walking_tracking.py)")
     a = ap.parse_args()
     d = a.replica_dir
     out = d / "plots"
@@ -170,7 +172,7 @@ def main():
     plt.close(fig)
 
     # 4. Contact and ligament outputs vs the original model on the COMAK frames
-    ol, ov = read_sto(d / "replica_outputs.sto")
+    ol, ov = read_sto(d / a.outputs)
     to = ov[:, 0]
     col = {l: ov[:, i] for i, l in enumerate(ol)}
 

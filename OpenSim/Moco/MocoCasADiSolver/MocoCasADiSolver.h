@@ -19,6 +19,7 @@
  * -------------------------------------------------------------------------- */
 
 #include <OpenSim/Moco/MocoDirectCollocationSolver.h>
+#include <OpenSim/Moco/MocoWeightSet.h>
 
 namespace CasOC {
 class Solver;
@@ -156,6 +157,15 @@ public:
             "The weight on the cost term added if "
             "'minimize_implicit_multibody_accelerations' is enabled."
             "Default: 1.0.");
+    OpenSim_DECLARE_PROPERTY(implicit_multibody_acceleration_weights,
+            MocoWeightSet,
+            "Per-coordinate weights for the cost term added if "
+            "'minimize_implicit_multibody_accelerations' is enabled. Names are "
+            "coordinate paths (e.g., /jointset/knee_r/knee_tx_r). If empty "
+            "(default), every acceleration is weighted equally, as scaled "
+            "variables. If not empty, only the listed coordinates are "
+            "penalized, each by implicit_multibody_accelerations_weight times "
+            "its weight, using the unscaled accelerations (rad/s^2 or m/s^2)."),
     OpenSim_DECLARE_PROPERTY(minimize_implicit_auxiliary_derivatives, bool,
             "Minimize the integral of the squared derivative continuous "
             "variables for components with implicit auxiliary dynamics. "
@@ -226,6 +236,13 @@ public:
 
     /// Clear the stored guess and the `guess_file` if any.
     void clearGuess();
+
+    /// Penalize only selected implicit multibody accelerations (see the
+    /// `implicit_multibody_acceleration_weights` property). This also sets
+    /// `minimize_implicit_multibody_accelerations` to true.
+    /// @param coordinatePath e.g., /jointset/knee_r/knee_tx_r
+    void setImplicitMultibodyAccelerationWeight(
+            const std::string& coordinatePath, double weight);
 
     /// Access the guess, loading it from the guess_file if necessary.
     /// This throws an exception if you have not set a guess (or guess file).

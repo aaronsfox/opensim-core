@@ -16,6 +16,7 @@
  * limitations under the License.                                             *
  * -------------------------------------------------------------------------- */
 
+#include <set>
 #include "MocoCasADiSolver.h"
 
 #include <OpenSim/Common/Assertion.h>
@@ -40,6 +41,17 @@ using namespace OpenSim;
 
 MocoCasADiSolver::MocoCasADiSolver() { constructProperties(); }
 
+void MocoCasADiSolver::setImplicitMultibodyAccelerationWeight(
+        const std::string& coordinatePath, double weight) {
+    set_minimize_implicit_multibody_accelerations(true);
+    auto& weights = upd_implicit_multibody_acceleration_weights();
+    if (weights.contains(coordinatePath)) {
+        weights.get(coordinatePath).setWeight(weight);
+    } else {
+        weights.cloneAndAppend({coordinatePath, weight});
+    }
+}
+
 void MocoCasADiSolver::constructProperties() {
     constructProperty_scale_variables_using_bounds(false);
     constructProperty_parameters_require_initsystem(true);
@@ -51,6 +63,7 @@ void MocoCasADiSolver::constructProperties() {
 
     constructProperty_minimize_implicit_multibody_accelerations(false);
     constructProperty_implicit_multibody_accelerations_weight(1.0);
+    constructProperty_implicit_multibody_acceleration_weights(MocoWeightSet());
     constructProperty_minimize_implicit_auxiliary_derivatives(false);
     constructProperty_implicit_auxiliary_derivatives_weight(1.0);
 
@@ -322,6 +335,39 @@ std::unique_ptr<CasOC::Solver> MocoCasADiSolver::createCasOCSolver(
             get_implicit_multibody_accelerations_weight());
     casSolver->setImplicitMultibodyAccelerationsWeight(
             get_implicit_multibody_accelerations_weight());
+    {
+        // Per-coordinate weights, in the order of the speed states (the order
+        // of the implicit acceleration variables).
+        const auto& weightSet = get_implicit_multibody_acceleration_weights();
+        if (weightSet.getSize() &&
+                casProblem.getNumAccelerations()) {
+            std::vector<double> weights;
+            std::set<std::string> matched;
+            for (const auto& info : casProblem.getStateInfos()) {
+                if (info.type != CasOC::StateType::Speed) continue;
+                const std::string coordPath =
+                        info.name.substr(0, info.name.rfind("/speed"));
+                double w = 0;
+                if (weightSet.contains(coordPath)) {
+                    w = weightSet.get(coordPath).getWeight();
+                    OPENSIM_THROW_IF(w < 0, Exception,
+                            "Implicit multibody acceleration weight for '{}' "
+                            "must be non-negative, but it is {}.",
+                            coordPath, w);
+                    matched.insert(coordPath);
+                }
+                weights.push_back(w);
+            }
+            for (int i = 0; i < weightSet.getSize(); ++i) {
+                OPENSIM_THROW_IF(!matched.count(weightSet.get(i).getName()),
+                        Exception,
+                        "implicit_multibody_acceleration_weights: '{}' is not "
+                        "the path of an unlocked coordinate in the model.",
+                        weightSet.get(i).getName());
+            }
+            casSolver->setImplicitMultibodyAccelerationWeights(weights);
+        }
+    }
 
     casSolver->setImplicitAuxiliaryDerivativeBounds(
             convertBounds(get_implicit_auxiliary_derivative_bounds()));
