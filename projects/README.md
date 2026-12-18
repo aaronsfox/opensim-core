@@ -156,3 +156,15 @@ added on this branch: needs a container rebuild). Writes
 `step3_tracking_5a/` (tracking_solution.sto, tracking_outputs.sto,
 tracking_summary.json, which flags secondaries on their bounds). Plot with
 `plot_replica_vs_comak.py <dir> --solution tracking_solution.sto --outputs tracking_outputs.sto`.
+
+The single-stage run stalled (inf_pr 50-230 for 257 iterations, job 171026):
+COMAK's secondary kinematics imply tens of N (~20 N*m in knee adduction) of
+inertia its quasi-static condition ignores, and IPOPT's default bound_push
+(0.01) lifted every muscle at the 0.01 activation floor by ~0.01 * Fmax
+(~50 N). Per-frame equilibrium settling of the guess was tried and dropped
+(quasi-static error was small; dynamic passes diverged). Now two stages, in
+`step3_tracking_5a/stage1` and `/stage2`: stage 1 adds temporary reserves on
+the secondaries ((tau/10)^2 x 0.1), filled by inverse dynamics with the other
+actuators, so with bound_push 1e-8 it starts with every equation of motion
+balanced (iteration-0 inf_pr 4.1, from the linear control-interpolation
+constraint); stage 2 removes them and starts from stage 1.

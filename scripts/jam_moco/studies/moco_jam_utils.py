@@ -815,7 +815,8 @@ def _print_model_with_relative_surrogates(model, output_model_path: Path) -> Non
 _IPOPT_OPT_MARKER = "# written by moco_jam_utils.configure_moco_casadi_solver"
 
 
-def _write_ipopt_option_file(linear_solver: str, directory: Path | None = None) -> None:
+def _write_ipopt_option_file(linear_solver: str, directory: Path | None = None,
+                             options: dict | None = None) -> None:
     """Select IPOPT's linear solver through an `ipopt.opt` file in the working directory.
 
     MocoCasADiSolver has no property for IPOPT's `linear_solver`, but IPOPT reads
@@ -826,15 +827,19 @@ def _write_ipopt_option_file(linear_solver: str, directory: Path | None = None) 
     """
     opt_path = (directory or Path.cwd()) / "ipopt.opt"
     ours = opt_path.exists() and _IPOPT_OPT_MARKER in opt_path.read_text(encoding="utf-8")
-    if linear_solver == "mumps":
+    opts = dict(options or {})
+    if linear_solver != "mumps":
+        opts = {"linear_solver": linear_solver, **opts}
+    if not opts:
         if ours:
             opt_path.unlink()
         return
     if opt_path.exists() and not ours:
-        print(f"Note: leaving user-provided {opt_path} untouched (wanted linear_solver={linear_solver}).")
+        print(f"Note: leaving user-provided {opt_path} untouched (wanted {opts}).")
         return
-    opt_path.write_text(f"{_IPOPT_OPT_MARKER}\nlinear_solver {linear_solver}\n", encoding="utf-8")
-    print(f"Wrote {opt_path} (linear_solver {linear_solver}).", flush=True)
+    body = "".join(f"{k} {v}\n" for k, v in opts.items())
+    opt_path.write_text(f"{_IPOPT_OPT_MARKER}\n{body}", encoding="utf-8")
+    print(f"Wrote {opt_path} ({', '.join(f'{k} {v}' for k, v in opts.items())}).", flush=True)
 
 
 def configure_moco_casadi_solver(
@@ -848,8 +853,13 @@ def configure_moco_casadi_solver(
     linear_solver: str = "auto",
     dynamics_mode: str = "explicit",
     accel_weight: float = 1e-6,
+    ipopt_options: dict | None = None,
 ):
-    """Initialize and configure MocoCasADiSolver for smooth 6-DOF knee models."""
+    """Initialize and configure MocoCasADiSolver for smooth 6-DOF knee models.
+
+    ipopt_options: extra IPOPT options written to ipopt.opt in the working
+    directory (e.g. {"bound_push": 1e-8}).
+    """
     solver = study.initCasADiSolver()
     solver.set_num_mesh_intervals(num_mesh_intervals)
     solver.set_transcription_scheme("hermite-simpson")
@@ -869,7 +879,7 @@ def configure_moco_casadi_solver(
         chosen_ls = linear_solver
     solver.set_optim_solver("ipopt")
     solver.set_optim_ipopt_print_level(5)
-    _write_ipopt_option_file(chosen_ls)
+    _write_ipopt_option_file(chosen_ls, options=ipopt_options)
     print(
         f"Configured MocoCasADiSolver: intervals={num_mesh_intervals}, "
         f"threads={threads}, dynamics={dynamics_mode}, fd={fd_scheme}, "

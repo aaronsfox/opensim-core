@@ -24,8 +24,13 @@ but frames the problem the way Moco solves well:
   Smith2018 contact, Blankevoort ligs     smooth mesh contact (normal), smooth ligaments
   external loads applied                  same (phase 6 replaces them with foot contact)
 
-Starts from the COMAK solution (pelvis residuals and primary reserves filled
-by inverse dynamics). Writes tracking_solution.sto, tracking_outputs.sto and
+Two stages. COMAK's secondary kinematics are not dynamically consistent: their
+accelerations imply tens of N (and ~20 N*m in knee adduction) of inertia that
+COMAK's quasi-static condition ignores, so starting the full problem from them
+stalls (inf_pr ~100 for 250 iterations). Stage 1 (--secondary-reserves) adds
+temporary reserves on the secondary coordinates; with them, and the pelvis and
+primary actuators, filled by inverse dynamics the guess starts balanced. Stage
+2 drops them and starts from stage 1's solution (--guess). Writes tracking_solution.sto, tracking_outputs.sto and
 tracking_summary.json; compare with COMAK using
   python scripts/jam_moco/plot_replica_vs_comak.py <out> \\
       --solution tracking_solution.sto --outputs tracking_outputs.sto
@@ -90,11 +95,18 @@ def build_model(cfg: dict, args, out: Path):
         name = c.getName()
         if c.getDefaultLocked():
             continue
+        act = osim.CoordinateActuator(name)
         if name in cfg["secondary"]:
             secondary.append(name)  # driven by contact, ligaments, muscles only
-            continue
-        act = osim.CoordinateActuator(name)
-        if name in cfg["primary"]:
+            if not args.secondary_reserves:
+                continue
+            # Stage 1 only: temporary reserves, filled by inverse dynamics so
+            # the guess starts with every equation of motion balanced.
+            act.setName(f"{name}_reserve")
+            act.setOptimalForce(args.secondary_reserve_optimal_force)
+            act.setMinControl(-args.secondary_reserve_bound)
+            act.setMaxControl(args.secondary_reserve_bound)
+        elif name in cfg["primary"]:
             act.setName(f"{name}_reserve")
             act.setOptimalForce(args.reserve_optimal_force)
             act.setMinControl(-args.reserve_bound)
@@ -113,7 +125,8 @@ def build_model(cfg: dict, args, out: Path):
     m.initSystem()
     print(f"Tracking model: {len(reserves) + len(residuals) + len(secondary)} coordinates "
           f"({len(welded)} joints welded)\n  {n_musc} PathActuators; reserves on "
-          f"{reserves}\n  residuals on {residuals}\n  free secondaries {secondary}",
+          f"{reserves}\n  residuals on {residuals}\n  secondaries {secondary} "
+          f"({'with temporary reserves' if args.secondary_reserves else 'free'})",
           flush=True)
     m.printToXML(str(out / "tracking_model.osim"))
     return m, residuals, secondary
@@ -156,7 +169,9 @@ def build_study(m, residuals: list[str], secondary: list[str], cfg: dict,
         if osim.PathActuator.safeDownCast(f) is not None:
             effort.setWeightForControl(f.getAbsolutePathString(), vols[f.getName()])
         elif f.getName().endswith("_reserve"):
-            effort.setWeightForControl(f.getAbsolutePathString(), args.reserve_weight)
+            coord = f.getName()[:-len("_reserve")]
+            w = args.secondary_reserve_weight if coord in secondary else args.reserve_weight
+            effort.setWeightForControl(f.getAbsolutePathString(), w)
         elif f.getName().endswith("_prescribed"):
             effort.setWeightForControl(f.getAbsolutePathString(), args.residual_weight)
     problem.addGoal(effort)
@@ -183,7 +198,11 @@ def build_study(m, residuals: list[str], secondary: list[str], cfg: dict,
         study, num_mesh_intervals=args.mesh_intervals, threads=args.threads,
         convergence_tol=args.convergence_tol, constraint_tol=args.constraint_tol,
         max_iterations=args.max_iterations, dynamics_mode="implicit",
-        linear_solver=args.linear_solver)
+        linear_solver=args.linear_solver,
+        # IPOPT moves the start at least bound_push (default 0.01) inside the
+        # bounds: muscles at COMAK's 0.01 floor would gain ~0.01 * Fmax (~50 N
+        # for the vasti), unbalancing a guess filled by inverse dynamics.
+        ipopt_options={"bound_push": args.bound_push, "bound_frac": args.bound_push})
 
     # Light udot^2 penalty on the secondary knee/patella coordinates only,
     # computed on the implicit acceleration variables (no model evaluation).
@@ -201,6 +220,38 @@ def build_study(m, residuals: list[str], secondary: list[str], cfg: dict,
     solver.set_optim_sparsity_detection(args.sparsity_detection)
     solver.set_scale_variables_using_bounds(True)
     return study, solver
+
+
+def guess_from_trajectory(solver, path: Path, mesh_intervals: int):
+    """Initial guess from an earlier solution (e.g. stage 1), keeping only the
+    states, controls and accelerations this problem has: stage 1's secondary
+    reserves are dropped. Their forces become stage 2's starting residuals."""
+    import opensim as osim
+    from scipy.interpolate import CubicSpline
+    src = osim.MocoTrajectory(str(path))
+    guess = solver.createGuess("bounds")
+    gt = np.array(guess.getTimeMat()).ravel()
+    st = np.array(src.getTimeMat()).ravel()
+    states = src.exportToStatesTable()
+    keep = set(guess.getStateNames())
+    for lab in list(states.getColumnLabels()):
+        if lab not in keep:
+            states.removeColumn(lab)
+    guess.insertStatesTrajectory(states, True)
+    controls = src.exportToControlsTable()
+    keep = set(guess.getControlNames())
+    dropped = [l for l in controls.getColumnLabels() if l not in keep]
+    for lab in dropped:
+        controls.removeColumn(lab)
+    guess.insertControlsTrajectory(controls, True)
+    have = set(src.getDerivativeNames())
+    for n in guess.getDerivativeNames():
+        if n in have:
+            v = np.array(src.getDerivativeMat(n)).ravel()
+            guess.setDerivative(n, osim.Vector([float(x) for x in CubicSpline(st, v)(gt)]))
+    print(f"Guess from {path}: dropped controls {[l.split('/')[-1] for l in dropped]}",
+          flush=True)
+    return guess
 
 
 def parse_args():
@@ -242,6 +293,16 @@ def parse_args():
                          "accelerations 1e-6 costs ~0.017, ~10%% of the effort")
     ap.add_argument("--accel-translation-scale", type=float, default=300.0,
                     help="multiplier for translational udot^2 (300: 1 mm ~ 1 deg)")
+    ap.add_argument("--bound-push", type=float, default=1e-8,
+                    help="IPOPT bound_push and bound_frac (IPOPT default 0.01)")
+    ap.add_argument("--secondary-reserves", action="store_true",
+                    help="stage 1: temporary reserves on the secondary coordinates, "
+                         "filled by inverse dynamics so the guess starts balanced")
+    ap.add_argument("--secondary-reserve-optimal-force", type=float, default=10.0)
+    ap.add_argument("--secondary-reserve-bound", type=float, default=50.0,
+                    help="control bound (x optimal force: +/-500 N or N*m by default)")
+    ap.add_argument("--secondary-reserve-weight", type=float, default=0.1,
+                    help="cost = weight * (tau / optimal force)^2")
     ap.add_argument("--secondary-pad-mm", type=float, default=5.0)
     ap.add_argument("--secondary-pad-deg", type=float, default=5.0)
     ap.add_argument("--max-speed", type=float, default=50.0)
@@ -271,8 +332,7 @@ def main():
     if args.guess is None:
         guess = comak_guess(solver, m, residuals, cfg, ref)
     else:
-        guess = osim.MocoTrajectory(str(args.guess))
-        guess.resampleWithNumTimes(2 * args.mesh_intervals + 1)
+        guess = guess_from_trajectory(solver, args.guess, args.mesh_intervals)
     # Residuals and primary reserves from inverse dynamics of the guess, so it
     # starts balanced except along the (unactuated) secondary coordinates.
     summary["guess_residuals"] = fill_actuators_from_inverse_dynamics(m, guess, True, out)
