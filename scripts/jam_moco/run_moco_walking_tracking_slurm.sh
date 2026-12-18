@@ -24,6 +24,11 @@
 #   STAGES=1     stage 1 only
 #   STAGES=2     stage 2 only, from ${OUT}/stage1/tracking_solution.sto
 #   MODE=check   evaluate stage 1's guess only (IPOPT iteration 0); quick.
+#   MODE=diag    mesh-resolution diagnostic: stage 1 on a short stance window
+#                (DIAG_START-DIAG_STOP, default 1.36-1.56 s, the first loading
+#                peak) with DIAG_MESH intervals (default 40, i.e. 5 ms)
+#                -> ${OUT}_diag/mesh${DIAG_MESH}. Submit DIAG_MESH=10 (the
+#                20 ms spacing of the full run) alongside as the control.
 #
 # STAGE1_ARGS / STAGE2_ARGS / EXTRA_ARGS (both stages) add script options.
 # Plots are made locally afterwards, e.g.
@@ -34,6 +39,7 @@
 #   sbatch scripts/jam_moco/run_moco_walking_tracking_slurm.sh
 #   sbatch --export=ALL,MODE=check --time=02:00:00 scripts/jam_moco/run_moco_walking_tracking_slurm.sh
 #   sbatch --export=ALL,STAGES=2 scripts/jam_moco/run_moco_walking_tracking_slurm.sh
+#   sbatch --export=ALL,MODE=diag,DIAG_MESH=40 --time=12:00:00 scripts/jam_moco/run_moco_walking_tracking_slurm.sh
 
 set -euo pipefail
 mkdir -p logs
@@ -69,6 +75,17 @@ echo "Moco walking tracking (5a): mode=${MODE} stages=${STAGES} threads=${THREAD
 if [[ "${MODE}" == "check" ]]; then
     run_stage "${OUT}_check/stage1" --secondary-reserves --check-only "${S1[@]}" "${EXTRA[@]}"
     echo "Done: ${OUT}_check/stage1"
+    exit 0
+fi
+if [[ "${MODE}" == "diag" ]]; then
+    DIAG_START="${DIAG_START:-1.36}"
+    DIAG_STOP="${DIAG_STOP:-1.56}"
+    DIAG_MESH="${DIAG_MESH:-40}"
+    DIR="${OUT}_diag/mesh${DIAG_MESH}"
+    echo "=== Diagnostic: stage 1, ${DIAG_START}-${DIAG_STOP} s, ${DIAG_MESH} mesh intervals ==="
+    run_stage "${DIR}" --secondary-reserves --start "${DIAG_START}" --stop "${DIAG_STOP}" \
+        --mesh-intervals "${DIAG_MESH}" "${S1[@]}" "${EXTRA[@]}"
+    echo "Done: ${DIR}"
     exit 0
 fi
 if [[ "${STAGES}" == "both" || "${STAGES}" == "1" ]]; then

@@ -168,3 +168,12 @@ the secondaries ((tau/10)^2 x 0.1), filled by inverse dynamics with the other
 actuators, so with bound_push 1e-8 it starts with every equation of motion
 balanced (iteration-0 inf_pr 4.1, from the linear control-interpolation
 constraint); stage 2 removes them and starts from stage 1.
+
+Stage 1 (job 171104) also stalled: inf_pr 45-65, then restoration from
+iteration ~170 (objective ~2000 by 502). Three different starts plateau the
+same way, so the suspect is contact stiffness against mesh spacing: knee_ty
+(~3e6 N/m, ~4 kg) and pf_tx (~3e5 N/m, ~0.1 kg) have natural periods of
+~4-7 ms against 20 ms mesh intervals. Diagnostic (`MODE=diag` in the Slurm
+script): stage 1 on 1.36-1.56 s (first loading peak) with 40 intervals (5 ms)
+against 10 (20 ms) as the control, in `step3_tracking_5a_diag/mesh40` and
+`/mesh10`. If mesh40 converges and mesh10 stalls, resolution is the cause.
