@@ -120,6 +120,11 @@ void Smith2018ContactMesh::extendFinalizeFromProperties() {
     Super::extendFinalizeFromProperties();
     if (!_mesh_is_cached && !get_mesh_file().empty()) {
         initializeMesh();
+    } else if (_mesh_is_cached && !isObjectUpToDateWithProperties()) {
+        // The geometry cache survives copies (the flag is copied with the
+        // object), so refresh the per-triangle material arrays here or a
+        // changed elastic_modulus/thickness/poissons_ratio is ignored.
+        updateTriangleMaterialProperties();
     }
 
     if (!_full_mesh_file_path.empty() && !isObjectUpToDateWithProperties()) {
@@ -363,13 +368,15 @@ void Smith2018ContactMesh::initializeMesh() {
     }
     createObbTree(_obb, _mesh, allFaces);
 
-    // Triangle Material Properties
+    updateTriangleMaterialProperties();
+}
+
+void Smith2018ContactMesh::updateTriangleMaterialProperties() {
     if (get_use_variable_thickness()) {
         computeVariableThickness();
     } else {
         _tri_thickness = get_thickness();
     }
-
     _tri_elastic_modulus = get_elastic_modulus();
     _tri_poissons_ratio = get_poissons_ratio();
 }

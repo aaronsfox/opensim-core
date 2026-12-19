@@ -227,6 +227,7 @@ private:
         SimTK::Array_<int>& child2Indices, int axis);
 
     void computeVariableThickness();
+    void updateTriangleMaterialProperties();
 
     // Member Variables
     SimTK::PolygonalMesh _mesh;

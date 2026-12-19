@@ -72,6 +72,21 @@ def build_model(cfg: dict, args, out: Path):
         include_pelvis_residuals=False,
         add_coordinate_actuators=False,
     )
+    if args.contact_modulus_scale != 1.0:
+        # Homotopy on contact stiffness: scale every cartilage mesh's elastic
+        # modulus (Smith2018ContactMesh), read per triangle by the smooth force.
+        cg = model.updContactGeometrySet()
+        for i in range(cg.getSize()):
+            mesh = osim.Smith2018ContactMesh.safeDownCast(cg.get(i))
+            if mesh is not None:
+                mesh.set_elastic_modulus(mesh.get_elastic_modulus() * args.contact_modulus_scale)
+                print(f"  {mesh.getName()}: elastic modulus x{args.contact_modulus_scale:g} "
+                      f"-> {mesh.get_elastic_modulus():.4g} Pa", flush=True)
+        # Builds before the Smith2018ContactMesh fix keep the per-triangle
+        # modulus cached across copies; a reload from XML rebuilds it.
+        tmp = out / "_softened_model.osim"
+        model.printToXML(str(tmp))
+        model = osim.Model(str(tmp))
     welded = joints_to_weld(model, cfg, args.keep_joints)
     weld_joints(model, welded)
     proc = osim.ModelProcessor(model)
@@ -303,6 +318,9 @@ def parse_args():
                     help="control bound (x optimal force: +/-500 N or N*m by default)")
     ap.add_argument("--secondary-reserve-weight", type=float, default=0.1,
                     help="cost = weight * (tau / optimal force)^2")
+    ap.add_argument("--contact-modulus-scale", type=float, default=1.0,
+                    help="scale the cartilage elastic modulus (softer contact for "
+                         "a stiffness homotopy; 1 = model value)")
     ap.add_argument("--secondary-pad-mm", type=float, default=5.0)
     ap.add_argument("--secondary-pad-deg", type=float, default=5.0)
     ap.add_argument("--max-speed", type=float, default=50.0)

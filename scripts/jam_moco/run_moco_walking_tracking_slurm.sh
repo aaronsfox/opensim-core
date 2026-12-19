@@ -29,6 +29,10 @@
 #                peak) with DIAG_MESH intervals (default 40, i.e. 5 ms)
 #                -> ${OUT}_diag/mesh${DIAG_MESH}. Submit DIAG_MESH=10 (the
 #                20 ms spacing of the full run) alongside as the control.
+#                DIAG_E scales the cartilage elastic modulus (softer contact;
+#                default 1) -> ${OUT}_diag/mesh${DIAG_MESH}_E${DIAG_E}, with
+#                secondary reserve bound DIAG_RESERVE_BOUND (default 400 x 10 =
+#                4000 N or N*m when DIAG_E < 1, so the guess starts balanced).
 #
 # STAGE1_ARGS / STAGE2_ARGS / EXTRA_ARGS (both stages) add script options.
 # Plots are made locally afterwards, e.g.
@@ -40,6 +44,7 @@
 #   sbatch --export=ALL,MODE=check --time=02:00:00 scripts/jam_moco/run_moco_walking_tracking_slurm.sh
 #   sbatch --export=ALL,STAGES=2 scripts/jam_moco/run_moco_walking_tracking_slurm.sh
 #   sbatch --export=ALL,MODE=diag,DIAG_MESH=40 --time=12:00:00 scripts/jam_moco/run_moco_walking_tracking_slurm.sh
+#   sbatch --export=ALL,MODE=diag,DIAG_MESH=10,DIAG_E=0.1 --time=06:00:00 scripts/jam_moco/run_moco_walking_tracking_slurm.sh
 
 set -euo pipefail
 mkdir -p logs
@@ -81,10 +86,17 @@ if [[ "${MODE}" == "diag" ]]; then
     DIAG_START="${DIAG_START:-1.36}"
     DIAG_STOP="${DIAG_STOP:-1.56}"
     DIAG_MESH="${DIAG_MESH:-40}"
+    DIAG_E="${DIAG_E:-1}"
     DIR="${OUT}_diag/mesh${DIAG_MESH}"
-    echo "=== Diagnostic: stage 1, ${DIAG_START}-${DIAG_STOP} s, ${DIAG_MESH} mesh intervals ==="
+    SOFT=()
+    if [[ "${DIAG_E}" != "1" ]]; then
+        DIR="${DIR}_E${DIAG_E}"
+        SOFT=(--contact-modulus-scale "${DIAG_E}"
+              --secondary-reserve-bound "${DIAG_RESERVE_BOUND:-400}")
+    fi
+    echo "=== Diagnostic: stage 1, ${DIAG_START}-${DIAG_STOP} s, ${DIAG_MESH} mesh intervals, E x${DIAG_E} ==="
     run_stage "${DIR}" --secondary-reserves --start "${DIAG_START}" --stop "${DIAG_STOP}" \
-        --mesh-intervals "${DIAG_MESH}" "${S1[@]}" "${EXTRA[@]}"
+        --mesh-intervals "${DIAG_MESH}" "${SOFT[@]}" "${S1[@]}" "${EXTRA[@]}"
     echo "Done: ${DIR}"
     exit 0
 fi
